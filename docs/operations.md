@@ -1,0 +1,57 @@
+# Operations
+
+Call an operation with `POST /v1/modules/stock/ops/<name>`, or from module code with `call` in the
+same order. Quantities are decimal text in the base unit of the article, with at most three decimals.
+Amounts are `{"amount": "12.50", "currency": "EUR"}`. A day is `YYYY-MM-DD`; without `day` it is today
+in the tenant's time zone.
+
+| Operation | Parameters (? optional) | Answer | Profile |
+|---|---|---|---|
+| `track` | `article`, `tracking` (`quantity`, `value`), `serialized`?, `value`?, `reason`? | `article`, `tracking` | `keeper` the first time, then `manager` |
+| `receive` | `article`, `location`, `quantity`, `cost` or `unitCost`, `serials`?, `condition`?, `concerns`?, `reason`?, `day`?, `key`? | `movement`, `units` | `keeper` |
+| `issue` | `article`, `location`, `quantity`, `units`?, `left`?, `concerns`?, `reason`?, `day`?, `key`? | `movements` | `user` |
+| `transfer` | `article`, `from`, `to`, `quantity`, `units`?, `reason`?, `day`? | `movements` | `keeper` |
+| `returnToSupplier` | `article`, `location`, `quantity`, `concerns`?, `reason`?, `day`?, `key`? | `movement` | `keeper` |
+| `adjustCost` | `article`, `quantity`, `difference`, `concerns`?, `reason`?, `day`?, `key`? | `movement`, `kept`, `expensed` | `manager` |
+| `setMinimum` | `article`, `location`, `minimum`? | `minimum` | `keeper` |
+| `lend` | `article`, `location`, `person`, `quantity` or `unit`, `dueOn`?, `day`? | `loan` | `keeper` |
+| `takeBack` | `loan`, `location`, `quantity`?, `condition`?, `day`? | `outstanding` | `keeper` |
+| `writeOff` | `loan`, `reason`, `quantity`?, `day`? | `outstanding` | `keeper` |
+| `retire` | `unit`, `reason`, `day`? | `movement` | `keeper` |
+| `startCount` | `location`, `day`? | `count`, `lines`, `skipped` | `keeper` |
+| `countLine` | `line`, `counted` | `difference` | `keeper` |
+| `bookCount` | `count`, `day`? | `corrected`, `notCounted` | `keeper` |
+
+- **`cost`** is what the whole line cost. Prefer it to `unitCost`: 5 packs for 12.99 are 2.598 each.
+- **`left`** says how much remains on the shelf afterwards. A difference to the stock is booked first,
+  as `found` or `lost`.
+- **`key`** protects against booking twice: a second call with the same key answers the movement booked
+  before, with `"repeated": true`.
+- **`concerns`** is the id of the object the movement is for. The caller must be able to read it.
+- **A set** is taken out by its parts, or not at all when one is missing. Parts without stock, such as
+  services, are passed over.
+- Corrections worth more than `correctionLimit` of the settings need the profile `manager`.
+
+The named filter `@stock:belowMinimum` holds for a `stock:Level` below its minimum. A module that
+requires `stock` can bind a hook to entering and leaving it.
+
+## Errors
+
+| Error | Status | When |
+|---|---|---|
+| `stock.bad_parameter` | 400 | a parameter is missing or not valid (`parameter`) |
+| `stock.not_allowed` | 422 | the caller lacks the profile named in `profile` |
+| `stock.over_limit` | 422 | a correction is worth more than the caller may book |
+| `stock.not_kept` | 409 | the article is not kept in stock; use `track` |
+| `stock.not_stockable` | 409 | a set, an article with variants, or one the catalogue does not mark as kept |
+| `stock.serialized_value` | 422 | an article is to be kept with identifiers and with its value |
+| `stock.not_empty` | 409 | identifiers are switched while something is in stock |
+| `stock.not_valued` | 409 | the cost of an article kept without value is to change |
+| `stock.other_currency` | 422 | the article is valued in another currency |
+| `stock.not_enough` | 409 | less is there than wanted (`available`, `wanted`) |
+| `stock.location_closed` | 409 | the location is no longer in use |
+| `stock.unit_not_there` | 409 | the piece is lent, gone or elsewhere |
+| `stock.set_with_units` | 409 | a part of the set is kept by identifiers |
+| `stock.not_outstanding` | 409 | more is to come back than is outstanding |
+| `stock.count_booked`, `stock.count_too_large` | 409, 422 | the count is booked; more than 300 articles at the location |
+| `stock.written_by_module` | 409 | something other than the module writes its data |
