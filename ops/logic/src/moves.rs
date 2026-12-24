@@ -29,7 +29,11 @@ fn units_of(p: &Value) -> Result<Vec<String>, String> {
     let n = units.len();
     units.sort();
     units.dedup();
-    if units.len() == n { Ok(units) } else { Err(bad("units", "Name each unit once.")) }
+    if units.len() == n {
+        Ok(units)
+    } else {
+        Err(bad("units", "Name each unit once."))
+    }
 }
 
 /// Serialized articles are booked by unit, all others by quantity alone.
@@ -38,18 +42,25 @@ fn check_units(serialized: bool, q: i128, n: usize, what: &str) -> Result<(), St
         return Err(bad(what, "Name one for each piece of the quantity."));
     }
     if !serialized && n > 0 {
-        return Err(bad(what, "The article is kept by quantity, without identifiers."));
+        return Err(bad(
+            what,
+            "The article is kept by quantity, without identifiers.",
+        ));
     }
     Ok(())
 }
 
 fn stocked(sys: &dyn Host, view: &Value) -> Result<bool, String> {
-    let own = part(view, ARTICLE).and_then(|a| a.get("stocked")).and_then(Value::as_bool);
+    let own = part(view, ARTICLE)
+        .and_then(|a| a.get("stocked"))
+        .and_then(Value::as_bool);
     if let Some(s) = own {
         return Ok(s);
     }
     // a variant takes from its base article what it leaves empty
-    let Some(base) = first_end(view, "variantOf") else { return Ok(false) };
+    let Some(base) = first_end(view, "variantOf") else {
+        return Ok(false);
+    };
     let base = sys.get(&base)?;
     Ok(part(&base, ARTICLE).and_then(|a| a.get("stocked")) == Some(&json!(true)))
 }
@@ -74,14 +85,26 @@ pub fn track(host: &dyn Host, p: &Value) -> Result<Value, String> {
     // pieces with an identifier have a cost of their own, which an average would hide
     let both = |serialized: bool| {
         if serialized && valued {
-            return Err(error("stock.serialized_value", 422, "an article is kept with identifiers or with its value, not both", "Keep devices by quantity; each unit still names what it cost.", json!({ "article": article })));
+            return Err(error(
+                "stock.serialized_value",
+                422,
+                "an article is kept with identifiers or with its value, not both",
+                "Keep devices by quantity; each unit still names what it cost.",
+                json!({ "article": article }),
+            ));
         }
         Ok(())
     };
     if part(&view, ITEM).is_none() {
         both(p["serialized"] == true)?;
         let refuse = |why: &str| {
-            Err(error("stock.not_stockable", 409, why, "Keep the articles that lie on the shelf.", json!({ "article": article })))
+            Err(error(
+                "stock.not_stockable",
+                409,
+                why,
+                "Keep the articles that lie on the shelf.",
+                json!({ "article": article }),
+            ))
         };
         if !all_ends(sys, article, "setItems")?.is_empty() {
             return refuse("a set has no stock of its own");
@@ -92,8 +115,10 @@ pub fn track(host: &dyn Host, p: &Value) -> Result<Value, String> {
         if !stocked(sys, &view)? {
             return refuse("the catalogue does not mark the article as kept in stock");
         }
-        sys.order(&json!([{ "op": "attach", "id": article, "type": ITEM, "values": {
-            "tracking": tracking, "serialized": p["serialized"] == true, "quantity": "0.000" } }]))?;
+        sys.order(
+            &json!([{ "op": "attach", "id": article, "type": ITEM, "values": {
+            "tracking": tracking, "serialized": p["serialized"] == true, "quantity": "0.000" } }]),
+        )?;
         return Ok(json!({ "article": article, "tracking": tracking }));
     }
     require(host, Gate::Manager)?;
@@ -105,25 +130,53 @@ pub fn track(host: &dyn Host, p: &Value) -> Result<Value, String> {
     let want = p["serialized"].as_bool().unwrap_or(serialized);
     both(want)?;
     if want != serialized && qty != 0 {
-        return Err(error("stock.not_empty", 409, "identifiers can be switched only while nothing is in stock", "Take the stock out first, or keep the article as it is.", json!({ "article": article })));
+        return Err(error(
+            "stock.not_empty",
+            409,
+            "identifiers can be switched only while nothing is in stock",
+            "Take the stock out first, or keep the article as it is.",
+            json!({ "article": article }),
+        ));
     }
     if !was && valued {
         let value = Money::parse(&p["value"]).filter(|m| m.cents >= 0);
         if qty > 0 && value.is_none() {
-            return Err(bad("value", "Say what the stock on hand is worth, as {amount, currency}."));
+            return Err(bad(
+                "value",
+                "Say what the stock on hand is worth, as {amount, currency}.",
+            ));
         }
         if let Some(v) = value.filter(|_| qty > 0) {
             book.currency(article, &v.currency)?;
             book.item(article).valued = true;
             book.total(article, 0, Some(v.cents));
-            book.movement("cost", article, 0, About { cents: Some(v.cents), reason: text(p, "reason"), ..About::default() });
+            book.movement(
+                "cost",
+                article,
+                0,
+                About {
+                    cents: Some(v.cents),
+                    reason: text(p, "reason"),
+                    ..About::default()
+                },
+            );
         }
     }
     let mut set = json!({ "tracking": tracking, "serialized": want });
     if was && !valued {
         let cents = book.item(article).cents;
         if cents != 0 {
-            book.movement("cost", article, 0, About { cents: Some(-cents), expensed: Some(cents), reason: text(p, "reason"), ..About::default() });
+            book.movement(
+                "cost",
+                article,
+                0,
+                About {
+                    cents: Some(-cents),
+                    expensed: Some(cents),
+                    reason: text(p, "reason"),
+                    ..About::default()
+                },
+            );
         }
         set["value"] = Value::Null;
     }
@@ -146,30 +199,54 @@ pub fn receive(host: &dyn Host, p: &Value) -> Result<Value, String> {
         return Ok(json!({ "movement": id, "repeated": true }));
     }
     check_location(sys, location, true)?;
-    let serials: Vec<&str> = p["serials"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+    let serials: Vec<&str> = p["serials"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect();
     check_units(book.item(article).serialized, q, serials.len(), "serials")?;
     // `cost` is what the whole line cost; a price per base unit rarely comes out even in cents
     let cost = match (&p["cost"], &p["unitCost"]) {
         (Value::Null, Value::Null) => None,
         (Value::Null, v) => {
             let (n, currency) = unit_cost(v)?;
-            Some(Money { cents: share(n, q, 100_000), currency })
+            Some(Money {
+                cents: share(n, q, 100_000),
+                currency,
+            })
         }
-        (v, _) => Some(Money::parse(v).filter(|m| m.cents >= 0).ok_or_else(|| bad("cost", "Pass {amount, currency}, not below zero."))?),
+        (v, _) => Some(
+            Money::parse(v)
+                .filter(|m| m.cents >= 0)
+                .ok_or_else(|| bad("cost", "Pass {amount, currency}, not below zero."))?,
+        ),
     };
     let mut cents = None;
     if book.item(article).valued {
         let Some(cost) = &cost else {
-            return Err(bad("cost", "The article is kept with its value: pass what the line cost, or `unitCost` for one base unit."));
+            return Err(bad(
+                "cost",
+                "The article is kept with its value: pass what the line cost, or `unitCost` for one base unit.",
+            ));
         };
         book.currency(article, &cost.currency)?;
         cents = Some(cost.cents);
     }
     book.put(article, location, q)?;
     book.total(article, q, cents);
-    let movement = book.movement("receipt", article, q, About {
-        to: Some(location), cents, key: text(p, "key").map(String::from), reason: text(p, "reason"), ..About::default()
-    });
+    let movement = book.movement(
+        "receipt",
+        article,
+        q,
+        About {
+            to: Some(location),
+            cents,
+            key: text(p, "key").map(String::from),
+            reason: text(p, "reason"),
+            ..About::default()
+        },
+    );
     let mut refs = vec![];
     for s in serials {
         let r = book.local("unit");
@@ -182,7 +259,9 @@ pub fn receive(host: &dyn Host, p: &Value) -> Result<Value, String> {
         }
         let room = book.room.clone();
         book.push(json!({ "op": "create", "ref": r, "room": room, "types": { UNIT: v } }));
-        book.push(json!({ "op": "link", "reference": format!("{UNIT}.item"), "from": r, "to": article }));
+        book.push(
+            json!({ "op": "link", "reference": format!("{UNIT}.item"), "from": r, "to": article }),
+        );
         book.push(json!({ "op": "link", "reference": format!("{UNIT}.location"), "from": r, "to": location }));
         refs.push(r);
     }
@@ -195,8 +274,13 @@ pub fn receive(host: &dyn Host, p: &Value) -> Result<Value, String> {
 /// comes out even in cents.
 fn unit_cost(v: &Value) -> Result<(i128, String), String> {
     let hint = "Pass {amount, currency} with at most four decimals, not below zero.";
-    let currency = v["currency"].as_str().filter(|c| c.len() == 3).ok_or_else(|| bad("unitCost", hint))?;
-    let n = num::parse(&v["amount"], 4).filter(|n| *n >= 0).ok_or_else(|| bad("unitCost", hint))?;
+    let currency = v["currency"]
+        .as_str()
+        .filter(|c| c.len() == 3)
+        .ok_or_else(|| bad("unitCost", hint))?;
+    let n = num::parse(&v["amount"], 4)
+        .filter(|n| *n >= 0)
+        .ok_or_else(|| bad("unitCost", hint))?;
     Ok((n, currency.to_string()))
 }
 
@@ -221,7 +305,10 @@ fn dissolve(sys: &dyn Host, article: &str, q: i128) -> Result<BTreeMap<String, i
             continue;
         }
         if q * n % 1000 != 0 {
-            return Err(bad("quantity", "A part of the set would be taken in less than a thousandth."));
+            return Err(bad(
+                "quantity",
+                "A part of the set would be taken in less than a thousandth.",
+            ));
         }
         *out.entry(piece).or_insert(0) += q * n / 1000;
     }
@@ -250,9 +337,14 @@ pub fn issue(host: &dyn Host, p: &Value) -> Result<Value, String> {
     check_location(sys, location, false)?;
     let units = units_of(p)?;
     if let left @ (Value::String(_) | Value::Number(_)) = &p["left"] {
-        let left = num::parse(left, 3).filter(|l| *l >= 0).ok_or_else(|| bad("left", "Pass a quantity of zero or more, as text."))?;
+        let left = num::parse(left, 3)
+            .filter(|l| *l >= 0)
+            .ok_or_else(|| bad("left", "Pass a quantity of zero or more, as text."))?;
         if !pieces.contains_key(article) || book.item(article).serialized {
-            return Err(bad("left", "It goes only with a single article kept by quantity."));
+            return Err(bad(
+                "left",
+                "It goes only with a single article kept by quantity.",
+            ));
         }
         let diff = left + q - book.at(article, location)?;
         let worth = book.correct(article, location, diff, Some("found when taking out"))?;
@@ -262,28 +354,76 @@ pub fn issue(host: &dyn Host, p: &Value) -> Result<Value, String> {
     for (piece, q) in &pieces {
         let serialized = book.item(piece).serialized;
         if serialized && piece != article {
-            return Err(error("stock.set_with_units", 409, "a part of the set is kept by identifiers", "Take the parts of the set out one by one and name the units.", json!({ "article": piece })));
+            return Err(error(
+                "stock.set_with_units",
+                409,
+                "a part of the set is kept by identifiers",
+                "Take the parts of the set out one by one and name the units.",
+                json!({ "article": piece }),
+            ));
         }
-        check_units(serialized, *q, if piece == article { units.len() } else { 0 }, "units")?;
-        let key = text(p, "key").map(|k| if refs.is_empty() { k.to_string() } else { format!("{k}:{piece}") });
+        check_units(
+            serialized,
+            *q,
+            if piece == article { units.len() } else { 0 },
+            "units",
+        )?;
+        let key = text(p, "key").map(|k| {
+            if refs.is_empty() {
+                k.to_string()
+            } else {
+                format!("{k}:{piece}")
+            }
+        });
         if serialized {
             for (n, unit) in units.iter().enumerate() {
-                let key = key.as_ref().map(|k| if n == 0 { k.clone() } else { format!("{k}:{unit}") });
-                refs.push(unit_gone(&mut book, unit, piece, location, key, text(p, "reason"))?);
+                let key = key.as_ref().map(|k| {
+                    if n == 0 {
+                        k.clone()
+                    } else {
+                        format!("{k}:{unit}")
+                    }
+                });
+                refs.push(unit_gone(
+                    &mut book,
+                    unit,
+                    piece,
+                    location,
+                    key,
+                    text(p, "reason"),
+                )?);
             }
             continue;
         }
         let cents = book.worth(piece, *q).map(|c| -c);
         book.take(piece, location, *q)?;
         book.total(piece, -q, cents);
-        refs.push(book.movement("issue", piece, *q, About { from: Some(location), cents, key, reason: text(p, "reason"), ..About::default() }));
+        refs.push(book.movement(
+            "issue",
+            piece,
+            *q,
+            About {
+                from: Some(location),
+                cents,
+                key,
+                reason: text(p, "reason"),
+                ..About::default()
+            },
+        ));
     }
     let done = book.close()?;
     Ok(json!({ "movements": refs.iter().map(|r| &done[r.as_str()]).collect::<Vec<_>>() }))
 }
 
 /// One unit leaves for good.
-fn unit_gone(book: &mut Book, unit: &str, item: &str, location: &str, key: Option<String>, reason: Option<&str>) -> Result<String, String> {
+fn unit_gone(
+    book: &mut Book,
+    unit: &str,
+    item: &str,
+    location: &str,
+    key: Option<String>,
+    reason: Option<&str>,
+) -> Result<String, String> {
     free_unit(book.sys, unit, item, location)?;
     let cents = book.worth(item, 1000).map(|c| -c);
     book.take(item, location, 1000)?;
@@ -294,7 +434,19 @@ fn unit_gone(book: &mut Book, unit: &str, item: &str, location: &str, key: Optio
     }
     book.push(json!({ "op": "update", "id": unit, "types": { UNIT: v } }));
     book.push(json!({ "op": "unlink", "id": unit, "end": "location" }));
-    Ok(book.movement("issue", item, 1000, About { from: Some(location), unit: Some(unit), cents, key, reason, ..About::default() }))
+    Ok(book.movement(
+        "issue",
+        item,
+        1000,
+        About {
+            from: Some(location),
+            unit: Some(unit),
+            cents,
+            key,
+            reason,
+            ..About::default()
+        },
+    ))
 }
 
 /// `retire` {unit, reason}: a unit that is on hand is no longer used.
@@ -304,8 +456,15 @@ pub fn retire(host: &dyn Host, p: &Value) -> Result<Value, String> {
     let sys = host.system()?;
     let sys = sys.as_ref();
     let view = sys.get(unit)?;
-    let (Some(item), Some(location)) = (first_end(&view, "item"), first_end(&view, "location")) else {
-        return Err(error("stock.unit_not_there", 409, "the unit is lent or already gone", "Take it back first, or write the loan off.", json!({ "unit": unit })));
+    let (Some(item), Some(location)) = (first_end(&view, "item"), first_end(&view, "location"))
+    else {
+        return Err(error(
+            "stock.unit_not_there",
+            409,
+            "the unit is lent or already gone",
+            "Take it back first, or write the loan off.",
+            json!({ "unit": unit }),
+        ));
     };
     let mut book = Book::open(sys, p, std::slice::from_ref(&item))?;
     let r = unit_gone(&mut book, unit, &item, &location, None, Some(reason))?;
@@ -330,7 +489,13 @@ pub fn transfer(host: &dyn Host, p: &Value) -> Result<Value, String> {
     check_units(book.item(article).serialized, q, units.len(), "units")?;
     book.take(article, from, q)?;
     book.put(article, to, q)?;
-    let about = |unit| About { from: Some(from), to: Some(to), unit, reason: text(p, "reason"), ..About::default() };
+    let about = |unit| About {
+        from: Some(from),
+        to: Some(to),
+        unit,
+        reason: text(p, "reason"),
+        ..About::default()
+    };
     let mut refs = vec![];
     if units.is_empty() {
         refs.push(book.movement("transfer", article, q, about(None)));
@@ -359,15 +524,27 @@ pub fn return_to_supplier(host: &dyn Host, p: &Value) -> Result<Value, String> {
         return Ok(json!({ "movement": id, "repeated": true }));
     }
     if book.item(article).serialized {
-        return Err(bad("article", "Its pieces have identifiers: use issue and name the units."));
+        return Err(bad(
+            "article",
+            "Its pieces have identifiers: use issue and name the units.",
+        ));
     }
     check_location(sys, location, false)?;
     let cents = book.worth(article, q).map(|c| -c);
     book.take(article, location, q)?;
     book.total(article, -q, cents);
-    let r = book.movement("return", article, q, About {
-        from: Some(location), cents, key: text(p, "key").map(String::from), reason: text(p, "reason"), ..About::default()
-    });
+    let r = book.movement(
+        "return",
+        article,
+        q,
+        About {
+            from: Some(location),
+            cents,
+            key: text(p, "key").map(String::from),
+            reason: text(p, "reason"),
+            ..About::default()
+        },
+    );
     let done = book.close()?;
     Ok(json!({ "movement": done[r.as_str()] }))
 }
@@ -379,7 +556,12 @@ pub fn adjust_cost(host: &dyn Host, p: &Value) -> Result<Value, String> {
     require(host, Gate::Manager)?;
     let article = needed(p, "article")?;
     let q = quantity(p, "quantity")?;
-    let difference = Money::parse(&p["difference"]).ok_or_else(|| bad("difference", "Pass {amount, currency}; below zero when the invoice is lower."))?;
+    let difference = Money::parse(&p["difference"]).ok_or_else(|| {
+        bad(
+            "difference",
+            "Pass {amount, currency}; below zero when the invoice is lower.",
+        )
+    })?;
     check_concerns(host, p)?;
     let sys = host.system()?;
     let sys = sys.as_ref();
@@ -388,7 +570,13 @@ pub fn adjust_cost(host: &dyn Host, p: &Value) -> Result<Value, String> {
         return Ok(json!({ "movement": id, "repeated": true }));
     }
     if !book.item(article).valued {
-        return Err(error("stock.not_valued", 409, "the article is kept without a value", "Its purchases are expensed; book the difference there.", json!({ "article": article })));
+        return Err(error(
+            "stock.not_valued",
+            409,
+            "the article is kept without a value",
+            "Its purchases are expensed; book the difference there.",
+            json!({ "article": article }),
+        ));
     }
     book.currency(article, &difference.currency)?;
     let (there, value) = (book.item(article).qty, book.item(article).cents);
@@ -396,11 +584,22 @@ pub fn adjust_cost(host: &dyn Host, p: &Value) -> Result<Value, String> {
     let kept = share(difference.cents, there.min(q), q).max(-value);
     let expensed = difference.cents - kept;
     book.total(article, 0, Some(kept));
-    let r = book.movement("cost", article, 0, About {
-        cents: Some(kept), expensed: Some(expensed), key: text(p, "key").map(String::from), reason: text(p, "reason"), ..About::default()
-    });
+    let r = book.movement(
+        "cost",
+        article,
+        0,
+        About {
+            cents: Some(kept),
+            expensed: Some(expensed),
+            key: text(p, "key").map(String::from),
+            reason: text(p, "reason"),
+            ..About::default()
+        },
+    );
     let done = book.close()?;
-    Ok(json!({ "movement": done[r.as_str()], "kept": difference.with(kept).json(), "expensed": difference.with(expensed).json() }))
+    Ok(
+        json!({ "movement": done[r.as_str()], "kept": difference.with(kept).json(), "expensed": difference.with(expensed).json() }),
+    )
 }
 
 /// `setMinimum` {article, location, minimum}: without a minimum it is taken away.

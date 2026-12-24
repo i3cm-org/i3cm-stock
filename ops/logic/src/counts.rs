@@ -3,7 +3,10 @@
 use serde_json::{Map, Value, json};
 
 use crate::book::{Book, check_location, within_limit};
-use crate::{COUNT, COUNT_LINE, Gate, Host, ITEM, all_ends, bad, date, error, first_end, needed, num, part, require, room};
+use crate::{
+    COUNT, COUNT_LINE, Gate, Host, ITEM, all_ends, bad, date, error, first_end, needed, num, part,
+    require, room,
+};
 
 /// Most lines of one count: booking them is one order with a time limit.
 const MAX_LINES: usize = 300;
@@ -22,13 +25,25 @@ pub fn start(host: &dyn Host, p: &Value) -> Result<Value, String> {
     };
     let (mut items, mut skipped) = (vec![], vec![]);
     for level in all_ends(sys, location, "levels")? {
-        let Some(item) = first_end(&sys.get(&level)?, "item") else { continue };
+        let Some(item) = first_end(&sys.get(&level)?, "item") else {
+            continue;
+        };
         let view = sys.get(&item)?;
         let serialized = part(&view, ITEM).and_then(|i| i.get("serialized")) == Some(&json!(true));
-        if serialized { skipped.push(item) } else { items.push(item) }
+        if serialized {
+            skipped.push(item)
+        } else {
+            items.push(item)
+        }
     }
     if items.len() > MAX_LINES {
-        return Err(error("stock.count_too_large", 422, "there are too many articles at this location for one count", "Divide the location into smaller ones.", json!({ "articles": items.len(), "most": MAX_LINES })));
+        return Err(error(
+            "stock.count_too_large",
+            422,
+            "there are too many articles at this location for one count",
+            "Divide the location into smaller ones.",
+            json!({ "articles": items.len(), "most": MAX_LINES }),
+        ));
     }
     let stock = room(sys, "stock")?;
     let name = format!("count-{location}-{day}");
@@ -38,7 +53,9 @@ pub fn start(host: &dyn Host, p: &Value) -> Result<Value, String> {
     ];
     for (n, item) in items.iter().enumerate() {
         let line = format!("{name}-{n}");
-        ops.push(json!({ "op": "create", "ref": line, "room": stock, "types": { COUNT_LINE: {} } }));
+        ops.push(
+            json!({ "op": "create", "ref": line, "room": stock, "types": { COUNT_LINE: {} } }),
+        );
         ops.push(json!({ "op": "link", "reference": format!("{COUNT_LINE}.count"), "from": line, "to": name }));
         ops.push(json!({ "op": "link", "reference": format!("{COUNT_LINE}.item"), "from": line, "to": item }));
     }
@@ -52,7 +69,13 @@ fn open_count(sys: &dyn Host, count: &str) -> Result<(Value, String), String> {
         return Err(bad("count", "Pass the id of a stock:Count."));
     };
     if c.get("state") != Some(&json!("open")) {
-        return Err(error("stock.count_booked", 409, "the count is already booked", "Start a new count.", json!({ "count": count })));
+        return Err(error(
+            "stock.count_booked",
+            409,
+            "the count is already booked",
+            "Start a new count.",
+            json!({ "count": count }),
+        ));
     }
     Ok((view, location))
 }
@@ -62,7 +85,9 @@ fn open_count(sys: &dyn Host, count: &str) -> Result<(Value, String), String> {
 pub fn count_line(host: &dyn Host, p: &Value) -> Result<Value, String> {
     require(host, Gate::Keeper)?;
     let line = needed(p, "line")?;
-    let counted = num::parse(&p["counted"], 3).filter(|c| *c >= 0).ok_or_else(|| bad("counted", "Pass a quantity of zero or more, as text."))?;
+    let counted = num::parse(&p["counted"], 3)
+        .filter(|c| *c >= 0)
+        .ok_or_else(|| bad("counted", "Pass a quantity of zero or more, as text."))?;
     let sys = host.system()?;
     let sys = sys.as_ref();
     let view = sys.get(line)?;
@@ -96,7 +121,10 @@ pub fn book(host: &dyn Host, p: &Value) -> Result<Value, String> {
         let view = sys.get(line)?;
         let none = Map::new();
         let l = part(&view, COUNT_LINE).unwrap_or(&none);
-        let (Some(item), Some(difference)) = (first_end(&view, "item"), l.get("difference").and_then(|d| num::parse(d, 3))) else {
+        let (Some(item), Some(difference)) = (
+            first_end(&view, "item"),
+            l.get("difference").and_then(|d| num::parse(d, 3)),
+        ) else {
             open += 1;
             continue;
         };

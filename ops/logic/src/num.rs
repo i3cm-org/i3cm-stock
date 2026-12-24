@@ -44,13 +44,19 @@ pub struct Money {
 impl Money {
     pub fn parse(v: &Value) -> Option<Money> {
         let currency = v["currency"].as_str().filter(|c| c.len() == 3)?;
-        Some(Money { cents: parse(&v["amount"], 2)?, currency: currency.into() })
+        Some(Money {
+            cents: parse(&v["amount"], 2)?,
+            currency: currency.into(),
+        })
     }
     pub fn json(&self) -> Value {
         json!({ "amount": text(self.cents, 2), "currency": self.currency })
     }
     pub fn with(&self, cents: i128) -> Money {
-        Money { cents, currency: self.currency.clone() }
+        Money {
+            cents,
+            currency: self.currency.clone(),
+        }
     }
 }
 

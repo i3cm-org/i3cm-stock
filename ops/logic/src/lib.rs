@@ -61,7 +61,13 @@ pub fn run(host: &dyn Host, op: &str, p: &Value) -> Result<Value, String> {
         "countLine" => counts::count_line(host, p),
         "bookCount" => counts::book(host, p),
         "guardWrites" => guard_writes(host, p),
-        _ => Err(error("stock.unknown_operation", 404, "no such operation", "See docs/operations.md.", json!({ "op": op }))),
+        _ => Err(error(
+            "stock.unknown_operation",
+            404,
+            "no such operation",
+            "See docs/operations.md.",
+            json!({ "op": op }),
+        )),
     }
 }
 
@@ -71,7 +77,13 @@ pub fn error(id: &str, status: u16, description: &str, hint: &str, params: Value
 }
 
 pub(crate) fn bad(what: &str, hint: &str) -> String {
-    error("stock.bad_parameter", 400, &format!("`{what}` is missing or not valid"), hint, json!({ "parameter": what }))
+    error(
+        "stock.bad_parameter",
+        400,
+        &format!("`{what}` is missing or not valid"),
+        hint,
+        json!({ "parameter": what }),
+    )
 }
 
 pub(crate) fn part<'a>(view: &'a Value, t: &str) -> Option<&'a Map<String, Value>> {
@@ -79,7 +91,11 @@ pub(crate) fn part<'a>(view: &'a Value, t: &str) -> Option<&'a Map<String, Value
 }
 
 pub(crate) fn first_end(view: &Value, end: &str) -> Option<String> {
-    view["references"][end].as_array()?.first()?.as_str().map(String::from)
+    view["references"][end]
+        .as_array()?
+        .first()?
+        .as_str()
+        .map(String::from)
 }
 
 pub(crate) fn all_ends(host: &dyn Host, id: &str, end: &str) -> Result<Vec<String>, String> {
@@ -104,17 +120,32 @@ pub(crate) fn needed<'a>(p: &'a Value, key: &str) -> Result<&'a str, String> {
 
 /// A quantity above zero.
 pub(crate) fn quantity(p: &Value, key: &str) -> Result<i128, String> {
-    num::parse(&p[key], 3)
-        .filter(|q| *q > 0)
-        .ok_or_else(|| bad(key, "Pass a quantity above zero with at most three decimals, as text."))
+    num::parse(&p[key], 3).filter(|q| *q > 0).ok_or_else(|| {
+        bad(
+            key,
+            "Pass a quantity above zero with at most three decimals, as text.",
+        )
+    })
 }
 
 pub(crate) fn date(p: &Value, key: &str) -> Result<Option<String>, String> {
-    let Some(d) = text(p, key) else { return Ok(None) };
+    let Some(d) = text(p, key) else {
+        return Ok(None);
+    };
     let b = d.as_bytes();
     let shape = b.len() == 10
-        && b.iter().enumerate().all(|(i, c)| if i == 4 || i == 7 { *c == b'-' } else { c.is_ascii_digit() });
-    if shape { Ok(Some(d.to_string())) } else { Err(bad(key, "Pass a day as YYYY-MM-DD.")) }
+        && b.iter().enumerate().all(|(i, c)| {
+            if i == 4 || i == 7 {
+                *c == b'-'
+            } else {
+                c.is_ascii_digit()
+            }
+        });
+    if shape {
+        Ok(Some(d.to_string()))
+    } else {
+        Err(bad(key, "Pass a day as YYYY-MM-DD."))
+    }
 }
 
 /// What a caller may start, from least to most.
@@ -126,9 +157,18 @@ pub(crate) enum Gate {
 }
 
 pub(crate) fn room(host: &dyn Host, path: &str) -> Result<String, String> {
-    host.rooms()?[path].as_str().map(String::from).ok_or_else(|| {
-        error("stock.no_room", 409, "a room of the module is missing", "Ask the operator to sync the module.", json!({ "room": path }))
-    })
+    host.rooms()?[path]
+        .as_str()
+        .map(String::from)
+        .ok_or_else(|| {
+            error(
+                "stock.no_room",
+                409,
+                "a room of the module is missing",
+                "Ask the operator to sync the module.",
+                json!({ "room": path }),
+            )
+        })
 }
 
 pub(crate) fn allows(host: &dyn Host, gate: Gate) -> Result<bool, String> {
@@ -149,7 +189,13 @@ pub(crate) fn require(host: &dyn Host, gate: Gate) -> Result<(), String> {
         Gate::Keeper => "stock:keeper",
         Gate::Manager => "stock:manager",
     };
-    Err(error("stock.not_allowed", 422, "you may not do this in the stock", "Ask your administrator for the profile named here.", json!({ "profile": profile })))
+    Err(error(
+        "stock.not_allowed",
+        422,
+        "you may not do this in the stock",
+        "Ask your administrator for the profile named here.",
+        json!({ "profile": profile }),
+    ))
 }
 
 /// Transaction hook: only the module's account (its first carrier, as which this hook runs) writes
@@ -163,9 +209,9 @@ fn guard_writes(host: &dyn Host, p: &Value) -> Result<Value, String> {
             _ => true,
         };
         // a link another module makes to one of these objects is that module's data
-        let only_links = c["kinds"].as_array().is_some_and(|k| {
-            !k.is_empty() && k.iter().all(|x| x == "link" || x == "unlink")
-        });
+        let only_links = c["kinds"]
+            .as_array()
+            .is_some_and(|k| !k.is_empty() && k.iter().all(|x| x == "link" || x == "unlink"));
         if foreign && !only_links {
             return Err(error(
                 "stock.written_by_module",
