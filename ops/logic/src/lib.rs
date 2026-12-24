@@ -18,6 +18,7 @@ use serde_json::{Map, Value, json};
 
 pub const ARTICLE: &str = "catalog:Article";
 pub const PART: &str = "catalog:Part";
+pub const PRODUCT: &str = "catalog:Product";
 pub const SET_ITEM: &str = "catalog:SetItem";
 pub const ITEM: &str = "stock:Item";
 pub const LOCATION: &str = "stock:Location";
@@ -215,6 +216,14 @@ pub(crate) fn require(host: &dyn Host, gate: Gate) -> Result<(), String> {
 /// identity that writes.
 fn guard_writes(host: &dyn Host, p: &Value) -> Result<Value, String> {
     if host.me() == host.system()?.me() {
+        return Ok(json!({}));
+    }
+    // the hook also runs when another type of the same object is written: the article of a stock item
+    // belongs to the catalogue
+    let written = p["op"]["types"].as_object();
+    if p["on"] == "update"
+        && written.is_some_and(|w| !w.contains_key(p["type"].as_str().unwrap_or_default()))
+    {
         return Ok(json!({}));
     }
     Err(error(

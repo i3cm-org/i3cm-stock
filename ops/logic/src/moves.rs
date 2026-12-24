@@ -7,8 +7,8 @@ use serde_json::{Value, json};
 use crate::book::{About, Book, booked, check_location, free_unit, within_limit};
 use crate::num::{self, Money, share};
 use crate::{
-    ARTICLE, Gate, Host, ITEM, PART, SET_ITEM, UNIT, all_ends, bad, date, error, first_end, needed,
-    part, quantity, require, text,
+    ARTICLE, Gate, Host, ITEM, PART, PRODUCT, SET_ITEM, UNIT, all_ends, bad, date, error,
+    first_end, needed, part, quantity, require, text,
 };
 
 /// The object named in `concerns` must exist for the caller.
@@ -48,6 +48,14 @@ pub(crate) fn check_units(serialized: bool, q: i128, n: usize, what: &str) -> Re
         ));
     }
     Ok(())
+}
+
+/// The lines of a set. Only a product has that end; asking anything else for it is an error.
+fn set_items(sys: &dyn Host, article: &str, view: &Value) -> Result<Vec<String>, String> {
+    if part(view, PRODUCT).is_none() {
+        return Ok(vec![]);
+    }
+    all_ends(sys, article, "setItems")
 }
 
 /// Whether the catalogue marks the article as kept in stock: a part that says so, or a variant whose
@@ -107,7 +115,7 @@ pub fn track(host: &dyn Host, p: &Value) -> Result<Value, String> {
                 json!({ "article": article }),
             ))
         };
-        if !all_ends(sys, article, "setItems")?.is_empty() {
+        if !set_items(sys, article, &view)?.is_empty() {
             return refuse("a set has no stock of its own");
         }
         if !all_ends(sys, article, "variants")?.is_empty() {
@@ -320,7 +328,7 @@ pub(crate) fn dissolve(
     article: &str,
     q: i128,
 ) -> Result<BTreeMap<String, i128>, String> {
-    let lines = all_ends(sys, article, "setItems")?;
+    let lines = set_items(sys, article, &sys.get(article)?)?;
     if lines.is_empty() {
         return Ok(BTreeMap::from([(article.to_string(), q)]));
     }

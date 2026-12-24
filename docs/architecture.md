@@ -10,8 +10,8 @@ module.
 2. The module's account holds the articles concerned, in the order of their ids. Two bookings of one
    article therefore run one after the other.
 3. The booking is worked out in memory (`ops/logic/src/book.rs`) and written at once.
-4. At the end of every order the hook `guardWrites` refuses quantities, movements, pieces, loans and
-   counts that anyone but the module's account wrote.
+4. Before every write the hook `guardWrites` refuses quantities, movements, pieces, loans, counts and
+   hand-overs that anyone but the module's account writes or links, administrators included.
 
 ## Quantities and values
 
@@ -29,13 +29,18 @@ Quantities are integers in thousandths and amounts integers in cents while the m
 ## Not built yet
 
 - A posting of the value movements for bookkeeping
-- Handing out what an invoice sold
 - A task for loans that are overdue
 - Counting pieces with an identifier
-- `concerns` is kept as an id: the module's account cannot link to objects of modules it does not know
+
+## References to other modules
+
+`concerns` is an id as text, not a reference: the module does not depend on the modules that use it, and
+its account needs no rights on their objects.
 
 ## Tests
 
 `cargo test` in `ops/` runs the logic against a small in-memory kernel. After each test the levels and
 open loans of every article must add up to its total, and the values of its movements to its value.
-The module has not run on a kernel yet.
+The module has also run on kernel 0.13.0-alpha.1 with a database, in a scenario with accounts of
+different profiles and two people taking the last pieces at the same time. That run is not part of the
+automatic checks yet.

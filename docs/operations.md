@@ -18,6 +18,9 @@ in the tenant's time zone.
 | `takeBack` | `loan`, `location`, `quantity`?, `condition`?, `day`? | `outstanding` | `keeper` |
 | `writeOff` | `loan`, `reason`, `quantity`?, `day`? | `outstanding` | `keeper` |
 | `retire` | `unit`, `reason`, `day`? | `movement` | `keeper` |
+| `handOver` | `concerns`, `lines` (`[{article, quantity}]`), `now`?, `location`?, `day`?, `key`? | `handOver`, `open` | read on `concerns`; with `now` also `user` |
+| `handOut` | `line`, `location`, `quantity`?, `units`?, `day`? | `open` | `user` |
+| `cancelHandOver` | `concerns` | `cancelled` | read on `concerns` |
 | `startCount` | `location`, `day`? | `count`, `lines`, `skipped` | `keeper` |
 | `countLine` | `line`, `counted` | `difference` | `keeper` |
 | `bookCount` | `count`, `day`? | `corrected`, `notCounted` | `keeper` |
@@ -26,8 +29,14 @@ in the tenant's time zone.
 - **`left`** says how much remains on the shelf afterwards. A difference to the stock is booked first,
   as `found` or `lost`.
 - **`key`** protects against booking twice: a second call with the same key answers the movement booked
-  before, with `"repeated": true`.
-- **`concerns`** is the id of the object the movement is for. The caller must be able to read it.
+  before, with `"repeated": true` and without the other parts of the answer. A key used for another
+  kind of booking is refused.
+- **`concerns`** is the id of the object the movement is for. The caller must be able to read it. The
+  movement keeps it as text, so other modules find their movements with a filter on `concerns`; `by`
+  is the account that asked for the booking.
+- **`handOver`** notes what was sold and is still to be handed out; `handOut` takes it out of the stock.
+  With `now` what is there leaves at once and only the rest stays open. What is not kept in stock is
+  passed over; if nothing is left, `handOver` is `null`.
 - **A set** is taken out by its parts, or not at all when one is missing. Parts without stock, such as
   services, are passed over.
 - Corrections worth more than `correctionLimit` of the settings need the profile `manager`.
@@ -53,5 +62,9 @@ requires `stock` can bind a hook to entering and leaving it.
 | `stock.unit_not_there` | 409 | the piece is lent, gone or elsewhere |
 | `stock.set_with_units` | 409 | a part of the set is kept by identifiers |
 | `stock.not_outstanding` | 409 | more is to come back than is outstanding |
-| `stock.count_booked`, `stock.count_too_large` | 409, 422 | the count is booked; more than 300 articles at the location |
+| `stock.key_used` | 409 | the key belongs to another kind of booking |
+| `stock.not_to_hand_out` | 409 | less is still to be handed out (`open`) |
+| `stock.count_booked` | 409 | the count is booked |
+| `stock.count_outdated` | 409 | so much was taken out since a line was counted that its difference no longer fits (`line`) |
+| `stock.count_too_large` | 422 | more than 100 articles at the location |
 | `stock.written_by_module` | 409 | something other than the module writes its data |

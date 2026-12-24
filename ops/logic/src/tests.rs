@@ -228,6 +228,25 @@ impl Host for Me<'_> {
         Ok(json!({ "id": id, "parts": parts, "references": refs }))
     }
     fn ends(&self, id: &str, end: &str, offset: u32) -> Result<Vec<String>, String> {
+        // the kernel refuses an end the object cannot have
+        let has = |t: &str| self.0.objects.borrow()[id].contains_key(t);
+        let fits = match end {
+            "setItems" => has(PRODUCT),
+            "variants" => has(ARTICLE),
+            "levels" => has(ITEM) || has(LOCATION),
+            "counts" => has(LOCATION),
+            "lines" => has(COUNT) || has(HAND_OVER),
+            _ => true,
+        };
+        if !fits {
+            return Err(error(
+                "reference.unknown_end",
+                400,
+                "the object has no such end",
+                "",
+                json!({ "end": end }),
+            ));
+        }
         Ok(self
             .0
             .at(id, end)
@@ -397,7 +416,9 @@ fn club() -> Kernel {
             ARTICLE,
             json!({ "name": a, "unit": "piece", "active": true }),
         );
-        if a != "set" {
+        if a == "set" {
+            k.add(a, PRODUCT, json!({}));
+        } else {
             k.add(a, PART, json!({ "stocked": a != "talk" }));
         }
     }
@@ -869,6 +890,13 @@ fn only_the_module_writes_its_types() {
     assert!(super::run(&Me(&k, true), "guardWrites", &p).is_ok());
     let e = super::run(&Me(&k, false), "guardWrites", &p).unwrap_err();
     assert!(e.contains("stock.written_by_module"));
+    // the article is an object of the catalogue too
+    let write = |t: &str| {
+        let p = json!({ "phase": "before", "on": "update", "type": ITEM, "id": "shirt", "op": { "op": "update", "id": "shirt", "types": { t: {} } } });
+        super::run(&Me(&k, false), "guardWrites", &p)
+    };
+    assert!(write(ARTICLE).is_ok());
+    assert!(write(ITEM).is_err());
 }
 
 #[test]
