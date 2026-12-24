@@ -1,0 +1,145 @@
+import type { ProfileDef, OperationDef, HookDef, CarrierDef, FilterDef } from "@i3cm/lib";
+
+export const module = { name: "stock", requires: ["base", "catalog"], version: "0.1.0-alpha.1", minKernel: "0.13.0" };
+/** `stock/loans` holds who has what, which not every reader of the stock sees. */
+export const rooms: string[] = ["stock", "stock/loans"];
+
+/**
+ * Quantities, values and movements are written only by the module's account; the hook
+ * `guardWrites` refuses every other writer. What a person may start is asked with `may`: `create`
+ * on a movement lets someone take things out, on a loan keep the stock, on the settings manage it.
+ */
+export const profiles: ProfileDef[] = [
+  { name: "reader", assign: "person", includes: ["catalog:reader"], rights: [
+    { sign: "+", art: ["read"], types: ["stock:Location", "stock:Level", "stock:Movement", "stock:Unit", "stock:Count", "stock:CountLine", "stock:HandOver", "stock:HandOverLine"], room: "stock" },
+    { sign: "+", art: ["read"], types: ["stock:Item"], room: "catalog" } ] },
+  /** Takes things out. */
+  { name: "user", assign: "person", includes: ["stock:reader"], rights: [
+    { sign: "+", art: ["create"], types: ["stock:Movement"], room: "stock" } ] },
+  /** Keeps the stock: receives, moves, hands out, takes back, counts. */
+  { name: "keeper", assign: "person", includes: ["stock:user"], rights: [
+    { sign: "+", art: ["write", "create"], types: ["stock:Location"], room: "stock" },
+    { sign: "+", art: ["read", "create"], types: ["stock:Loan"], room: "stock/loans" },
+    { sign: "+", art: ["read"], types: ["base:Person"], room: "root" } ] },
+  /** Books corrections above the limit, changes of cost and how an article is kept. */
+  { name: "manager", assign: "person", includes: ["stock:keeper"], rights: [
+    { sign: "+", art: ["read", "write", "create"], types: ["stock:Settings", "base:ModuleConfig"], room: "stock" } ] },
+  { name: "system", assign: "account",
+    selfService: "the module's account writes quantities, values, movements, units, loans and counts for callers the operations let in",
+    rights: [
+    { sign: "+", art: ["read"], types: ["catalog:Article", "catalog:Part", "catalog:Product", "catalog:SetItem"], room: "catalog" },
+    { sign: "+", art: ["read", "write", "create"], types: ["stock:Item"], room: "catalog" },
+    { sign: "+", art: ["read", "write", "create"], types: ["stock:Location", "stock:Level", "stock:Movement", "stock:Unit", "stock:Count", "stock:CountLine", "stock:HandOver", "stock:HandOverLine"], room: "stock" },
+    { sign: "+", art: ["freeze"], types: ["stock:Movement", "stock:Count", "stock:CountLine"], room: "stock" },
+    { sign: "+", art: ["read", "write", "create"], types: ["stock:Loan"], room: "stock/loans" },
+    { sign: "+", art: ["read"], types: ["base:Person"], room: "root" },
+    { sign: "+", art: ["read"], types: ["stock:Settings", "base:ModuleConfig"], room: "stock" } ] },
+];
+export const carriers: CarrierDef[] = [ { name: "system", profiles: ["system"] } ];
+export const filters: Record<string, FilterDef> = {
+  /** Entered when a level falls below its minimum, left when it is reached again. */
+  belowMinimum: { type: "stock:Level", where: "below = true" },
+  /** Sold goods waiting to be handed out. */
+  toHandOut: { type: "stock:HandOver", where: "state = 'open'" },
+  /** Loans with something outstanding. */
+  openLoans: { type: "stock:Loan", where: "closedOn.empty()" },
+};
+/** See docs/operations.md. Quantities are decimal text in the article's base unit. */
+export const operations: OperationDef[] = [
+  { name: "track", impersonates: ["system"] },
+  { name: "receive", impersonates: ["system"] },
+  { name: "issue", impersonates: ["system"] },
+  { name: "transfer", impersonates: ["system"] },
+  { name: "returnToSupplier", impersonates: ["system"] },
+  { name: "adjustCost", impersonates: ["system"] },
+  { name: "setMinimum", impersonates: ["system"] },
+  { name: "lend", impersonates: ["system"] },
+  { name: "takeBack", impersonates: ["system"] },
+  { name: "writeOff", impersonates: ["system"] },
+  { name: "retire", impersonates: ["system"] },
+  { name: "handOver", impersonates: ["system"] },
+  { name: "handOut", impersonates: ["system"] },
+  { name: "cancelHandOver", impersonates: ["system"] },
+  { name: "startCount", impersonates: ["system"] },
+  { name: "countLine", impersonates: ["system"] },
+  { name: "bookCount", impersonates: ["system"] },
+  { name: "guardWrites", impersonates: ["system"], hookOnly: true },
+  { name: "guardPerson", impersonates: ["system"], hookOnly: true },
+];
+/**
+ * Only the module's account writes these types and links their own ends, whoever starts the order.
+ * The hooks look at each operation, not at the end of the order: an article is also an object of the
+ * catalogue, and other modules may link to a movement in the order that makes it.
+ */
+export const hooks: HookDef[] = [
+  { type: "stock:Item", on: "create", phase: "before", op: "guardWrites" },
+  { type: "stock:Item", on: "update", phase: "before", op: "guardWrites" },
+  { type: "stock:Item", on: "delete", phase: "before", op: "guardWrites" },
+  { type: "stock:Level", on: "create", phase: "before", op: "guardWrites" },
+  { type: "stock:Level", on: "update", phase: "before", op: "guardWrites" },
+  { type: "stock:Level", on: "delete", phase: "before", op: "guardWrites" },
+  { type: "stock:Level", on: "link", end: "item", phase: "before", op: "guardWrites" },
+  { type: "stock:Level", on: "unlink", end: "item", phase: "before", op: "guardWrites" },
+  { type: "stock:Level", on: "link", end: "location", phase: "before", op: "guardWrites" },
+  { type: "stock:Level", on: "unlink", end: "location", phase: "before", op: "guardWrites" },
+  { type: "stock:Movement", on: "create", phase: "before", op: "guardWrites" },
+  { type: "stock:Movement", on: "update", phase: "before", op: "guardWrites" },
+  { type: "stock:Movement", on: "delete", phase: "before", op: "guardWrites" },
+  { type: "stock:Unit", on: "create", phase: "before", op: "guardWrites" },
+  { type: "stock:Unit", on: "update", phase: "before", op: "guardWrites" },
+  { type: "stock:Unit", on: "delete", phase: "before", op: "guardWrites" },
+  { type: "stock:Unit", on: "link", end: "item", phase: "before", op: "guardWrites" },
+  { type: "stock:Unit", on: "unlink", end: "item", phase: "before", op: "guardWrites" },
+  { type: "stock:Unit", on: "link", end: "location", phase: "before", op: "guardWrites" },
+  { type: "stock:Unit", on: "unlink", end: "location", phase: "before", op: "guardWrites" },
+  { type: "stock:Loan", on: "create", phase: "before", op: "guardWrites" },
+  { type: "stock:Loan", on: "update", phase: "before", op: "guardWrites" },
+  { type: "stock:Loan", on: "delete", phase: "before", op: "guardWrites" },
+  { type: "stock:Loan", on: "link", end: "person", phase: "before", op: "guardWrites" },
+  { type: "stock:Loan", on: "unlink", end: "person", phase: "before", op: "guardWrites" },
+  { type: "stock:Loan", on: "link", end: "item", phase: "before", op: "guardWrites" },
+  { type: "stock:Loan", on: "unlink", end: "item", phase: "before", op: "guardWrites" },
+  { type: "stock:Loan", on: "link", end: "unit", phase: "before", op: "guardWrites" },
+  { type: "stock:Loan", on: "unlink", end: "unit", phase: "before", op: "guardWrites" },
+  { type: "stock:HandOver", on: "create", phase: "before", op: "guardWrites" },
+  { type: "stock:HandOver", on: "update", phase: "before", op: "guardWrites" },
+  { type: "stock:HandOver", on: "delete", phase: "before", op: "guardWrites" },
+  { type: "stock:HandOverLine", on: "create", phase: "before", op: "guardWrites" },
+  { type: "stock:HandOverLine", on: "update", phase: "before", op: "guardWrites" },
+  { type: "stock:HandOverLine", on: "delete", phase: "before", op: "guardWrites" },
+  { type: "stock:HandOverLine", on: "link", end: "handOver", phase: "before", op: "guardWrites" },
+  { type: "stock:HandOverLine", on: "unlink", end: "handOver", phase: "before", op: "guardWrites" },
+  { type: "stock:HandOverLine", on: "link", end: "item", phase: "before", op: "guardWrites" },
+  { type: "stock:HandOverLine", on: "unlink", end: "item", phase: "before", op: "guardWrites" },
+  { type: "stock:Count", on: "create", phase: "before", op: "guardWrites" },
+  { type: "stock:Count", on: "update", phase: "before", op: "guardWrites" },
+  { type: "stock:Count", on: "delete", phase: "before", op: "guardWrites" },
+  { type: "stock:Count", on: "link", end: "location", phase: "before", op: "guardWrites" },
+  { type: "stock:Count", on: "unlink", end: "location", phase: "before", op: "guardWrites" },
+  { type: "stock:CountLine", on: "create", phase: "before", op: "guardWrites" },
+  { type: "stock:CountLine", on: "update", phase: "before", op: "guardWrites" },
+  { type: "stock:CountLine", on: "delete", phase: "before", op: "guardWrites" },
+  { type: "stock:CountLine", on: "link", end: "count", phase: "before", op: "guardWrites" },
+  { type: "stock:CountLine", on: "unlink", end: "count", phase: "before", op: "guardWrites" },
+  { type: "stock:CountLine", on: "link", end: "item", phase: "before", op: "guardWrites" },
+  { type: "stock:CountLine", on: "unlink", end: "item", phase: "before", op: "guardWrites" },
+  { type: "stock:Movement", on: "link", end: "item", phase: "before", op: "guardWrites" },
+  { type: "stock:Movement", on: "unlink", end: "item", phase: "before", op: "guardWrites" },
+  { type: "stock:Movement", on: "link", end: "from", phase: "before", op: "guardWrites" },
+  { type: "stock:Movement", on: "unlink", end: "from", phase: "before", op: "guardWrites" },
+  { type: "stock:Movement", on: "link", end: "to", phase: "before", op: "guardWrites" },
+  { type: "stock:Movement", on: "unlink", end: "to", phase: "before", op: "guardWrites" },
+  { type: "stock:Movement", on: "link", end: "unit", phase: "before", op: "guardWrites" },
+  { type: "stock:Movement", on: "unlink", end: "unit", phase: "before", op: "guardWrites" },
+  { type: "stock:Item", on: "freeze", phase: "before", op: "guardWrites" },
+  { type: "stock:Level", on: "freeze", phase: "before", op: "guardWrites" },
+  { type: "stock:Movement", on: "freeze", phase: "before", op: "guardWrites" },
+  { type: "stock:Unit", on: "freeze", phase: "before", op: "guardWrites" },
+  { type: "stock:Loan", on: "freeze", phase: "before", op: "guardWrites" },
+  { type: "stock:HandOver", on: "freeze", phase: "before", op: "guardWrites" },
+  { type: "stock:HandOverLine", on: "freeze", phase: "before", op: "guardWrites" },
+  { type: "stock:Count", on: "freeze", phase: "before", op: "guardWrites" },
+  { type: "stock:CountLine", on: "freeze", phase: "before", op: "guardWrites" },
+  /** Whoever still has something of ours is not deleted. */
+  { type: "base:Person", on: "delete", phase: "before", op: "guardPerson" },
+];
