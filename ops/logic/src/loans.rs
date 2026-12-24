@@ -124,21 +124,23 @@ fn open<'a>(
             json!({ "loan": loan, "outstanding": num::text(o.outstanding, 3) }),
         ));
     }
+    if o.unit.is_some() && q != o.outstanding {
+        return Err(bad(
+            "quantity",
+            "A single piece comes back or is lost as a whole.",
+        ));
+    }
     Ok((book, item, o, q))
 }
 
 fn settle(book: &mut Book, loan: &str, o: &Open, returned: i128, lost: i128) {
     let mut v =
         json!({ "returned": num::qty(o.returned + returned), "lost": num::qty(o.lost + lost) });
-    let closed = o.outstanding == returned + lost;
-    if closed {
+    if o.outstanding == returned + lost {
         v["closedOn"] = json!(book.day);
     }
     book.push(json!({ "op": "update", "id": loan, "types": { LOAN: v } }));
-    // frozen, a closed loan no longer keeps its person from being deleted
-    if closed {
-        book.push(json!({ "op": "freeze", "id": loan }));
-    }
+    // not frozen: a frozen loan would keep its person from ever being deleted
 }
 
 /// `takeBack` {loan, location, quantity?, condition?, day?}: all that is outstanding, or a part.
@@ -181,7 +183,8 @@ pub fn write_off(host: &dyn Host, p: &Value) -> Result<Value, String> {
     let sys = sys.as_ref();
     let (mut book, item, o, q) = open(sys, p, loan)?;
     let worth = book.worth(&item, q);
-    crate::book::within_limit(host, sys, worth.unwrap_or(0))?;
+    let money = book.money(&item, worth.unwrap_or(0));
+    crate::book::within_limit(host, sys, &[money])?;
     let cents = worth.map(|w| -w);
     book.total(&item, -q, cents);
     if let Some(u) = &o.unit {

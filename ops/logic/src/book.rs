@@ -22,6 +22,8 @@ pub struct ItemState {
     pub currency: Option<String>,
     /// The average cost of one base unit when the stock last ran out, in hundredths of a cent.
     pub last: i128,
+    /// How often it was booked before.
+    bookings: i128,
     dirty: bool,
 }
 
@@ -50,6 +52,8 @@ pub struct Book<'a> {
     pub day: String,
     /// The object all movements of the booking are for.
     pub concerns: Option<String>,
+    /// The account that asked for the booking.
+    by: Option<String>,
     items: BTreeMap<String, ItemState>,
     levels: BTreeMap<(String, String), LevelState>,
     ops: Vec<Value>,
@@ -82,6 +86,11 @@ fn read_item(sys: &dyn Host, id: &str) -> Result<ItemState, String> {
         cents: value.as_ref().map_or(0, |m| m.cents),
         currency: value.map(|m| m.currency),
         last: num::parse(i.get("lastCost").unwrap_or(&Value::Null), 4).unwrap_or(0),
+        bookings: i
+            .get("bookings")
+            .and_then(Value::as_i64)
+            .unwrap_or(0)
+            .into(),
         dirty: false,
     })
 }
@@ -104,11 +113,28 @@ pub fn check_location(sys: &dyn Host, id: &str, incoming: bool) -> Result<(), St
     Ok(())
 }
 
-/// The movement booked before with this key, if any.
-pub fn booked(sys: &dyn Host, key: Option<&str>) -> Result<Option<String>, String> {
+/// The movement booked before with this key, if any. A key used for another kind of booking is a
+/// mistake of the caller.
+pub fn booked(sys: &dyn Host, key: Option<&str>, kind: &str) -> Result<Option<String>, String> {
     let Some(key) = key else { return Ok(None) };
     let found = sys.query(MOVEMENT, &json!({ "equals": { "key": key } }))?;
-    Ok(found[0]["id"].as_str().map(String::from))
+    let Some(id) = found[0]["id"].as_str() else {
+        return Ok(None);
+    };
+    let view = sys.get(id)?;
+    let was = part(&view, MOVEMENT)
+        .and_then(|m| m.get("kind"))
+        .and_then(Value::as_str);
+    if was != Some(kind) {
+        return Err(error(
+            "stock.key_used",
+            409,
+            "the key belongs to another booking",
+            "Use a key of its own for each booking.",
+            json!({ "key": key, "movement": id }),
+        ));
+    }
+    Ok(Some(id.to_string()))
 }
 
 /// FNV-1a, for local names that differ between the bookings of one order.
@@ -137,10 +163,11 @@ impl<'a> Book<'a> {
             .collect();
         sys.order(&Value::Array(holds))?;
         let mut items = BTreeMap::new();
-        let mut seed = params.to_string();
+        let mut seed = String::new();
         for id in ids {
             let item = read_item(sys, &id)?;
-            seed += &format!("|{id}:{}:{}", item.qty, item.cents);
+            // the number grows with every booking, so names do not repeat within an order
+            seed += &format!("|{id}:{}", item.bookings);
             items.insert(id, item);
         }
         Ok(Book {
@@ -151,6 +178,7 @@ impl<'a> Book<'a> {
                 None => sys.today()?,
             },
             concerns: text(params, "concerns").map(String::from),
+            by: text(params, "_by").map(String::from),
             items,
             levels: BTreeMap::new(),
             ops: vec![],
@@ -191,7 +219,6 @@ impl<'a> Book<'a> {
                     dirty: false,
                 },
             };
-            self.seed += &format!("|{location}:{}", state.qty);
             self.levels.insert(key.clone(), state);
         }
         Ok(self.levels.get_mut(&key).expect("just read"))
@@ -313,6 +340,7 @@ impl<'a> Book<'a> {
             ("key", a.key.as_deref()),
             ("reason", a.reason),
             ("concerns", self.concerns.as_deref()),
+            ("by", self.by.as_deref()),
         ] {
             if let Some(x) = value {
                 v[name] = json!(x);
@@ -341,9 +369,9 @@ impl<'a> Book<'a> {
         location: &str,
         diff: i128,
         reason: Option<&str>,
-    ) -> Result<i128, String> {
+    ) -> Result<Money, String> {
         if diff == 0 {
-            return Ok(0);
+            return Ok(self.money(item, 0));
         }
         let q = diff.abs();
         let sign = diff.signum();
@@ -384,15 +412,25 @@ impl<'a> Book<'a> {
             }
         };
         self.movement(if sign < 0 { "lost" } else { "found" }, item, q, about);
-        Ok(worth.unwrap_or(0))
+        Ok(self.money(item, worth.unwrap_or(0)))
+    }
+
+    /// An amount in the currency of the article.
+    pub fn money(&mut self, item: &str, cents: i128) -> Money {
+        let currency = self
+            .item(item)
+            .currency
+            .clone()
+            .unwrap_or_else(|| "EUR".into());
+        Money { cents, currency }
     }
 
     /// Writes everything as the module's account; answers the ids by local name.
     pub fn close(mut self) -> Result<Value, String> {
         let mut ops = vec![];
-        for (id, i) in self.items.iter().filter(|(_, i)| i.dirty) {
-            let mut v = json!({ "quantity": num::qty(i.qty) });
-            if let (true, Some(c)) = (i.valued, &i.currency) {
+        for (id, i) in &self.items {
+            let mut v = json!({ "quantity": num::qty(i.qty), "bookings": i.bookings as i64 + 1 });
+            if let (true, true, Some(c)) = (i.dirty, i.valued, &i.currency) {
                 v["value"] = Money {
                     cents: i.cents,
                     currency: c.clone(),
@@ -428,26 +466,38 @@ impl<'a> Book<'a> {
     }
 }
 
-/// Refuses a correction worth more than the limit of the settings, unless the caller is a manager.
-pub fn within_limit(host: &dyn Host, sys: &dyn Host, cents: i128) -> Result<(), String> {
+/// Refuses corrections worth more than the limit of the settings, unless the caller is a manager. An
+/// amount in another currency than the limit counts as above it.
+pub fn within_limit(host: &dyn Host, sys: &dyn Host, worth: &[Money]) -> Result<(), String> {
     let found = sys.query(SETTINGS, &json!({ "limit": 1 }))?;
     let Some(id) = found["items"][0]["id"].as_str() else {
         return Ok(());
     };
     let view = sys.get(id)?;
-    let limit = part(&view, SETTINGS)
+    let Some(limit) = part(&view, SETTINGS)
         .and_then(|s| s.get("correctionLimit"))
-        .and_then(Money::parse);
-    match limit {
-        Some(l) if cents > l.cents && !crate::allows(host, crate::Gate::Manager)? => Err(error(
-            "stock.over_limit",
-            422,
-            "the correction is worth more than you may book",
-            "Ask a manager of the stock to book it.",
-            json!({ "limit": l.json(), "worth": num::text(cents, 2) }),
-        )),
-        _ => Ok(()),
+        .and_then(Money::parse)
+    else {
+        return Ok(());
+    };
+    let same: i128 = worth
+        .iter()
+        .filter(|m| m.currency == limit.currency)
+        .map(|m| m.cents)
+        .sum();
+    let other = worth
+        .iter()
+        .any(|m| m.cents > 0 && m.currency != limit.currency);
+    if (same <= limit.cents && !other) || crate::allows(host, crate::Gate::Manager)? {
+        return Ok(());
     }
+    Err(error(
+        "stock.over_limit",
+        422,
+        "the correction is worth more than you may book",
+        "Ask a manager of the stock to book it.",
+        json!({ "limit": limit.json(), "worth": worth.iter().map(Money::json).collect::<Vec<_>>() }),
+    ))
 }
 
 /// The unit's article, checked to be free at `location`.

@@ -107,3 +107,20 @@ stock-movements--label-reason = Reason
 stock-movements--label-from = From
 stock-movements--label-to = To
 stock-movements--label-unit = Piece
+
+stock-HandOver-name = To hand out since { $day }
+stock-HandOver-description = Sold goods to be handed out
+stock-HandOver--view-description = To hand out since { $day }
+stock-HandOver-state-open = Open
+stock-HandOver-state-done = Handed out
+stock-HandOver-state-cancelled = Cancelled
+stock-HandOverLine-name = { $handed } of { $quantity }
+stock-HandOverLine-description = Article to be handed out
+stock-HandOverLine--view-description = { $handed } of { $quantity } handed out
+
+stock-handOvers--label-_name = To hand out
+stock-handOvers--label-day = Day
+stock-handOvers--label-state = State
+stock-handOvers--label-lines = Lines
+stock-handOvers--label-quantity = Quantity
+stock-handOvers--label-handed = Handed out

@@ -1,13 +1,13 @@
-import { ns, partOf, requires, autoFreeze, indexed, searchable, unique, defaultView, iconWeight, Ref, AnyObject, Enum, LocalDate, Money, Decimal } from "@i3cm/lib";
+import { ns, partOf, requiresAll, autoFreeze, indexed, searchable, unique, defaultView, iconWeight, Ref, Enum, LocalDate, Money, Decimal, Int } from "@i3cm/lib";
 import { ModuleConfig, Person } from "@i3cm/base";
-import { Article } from "@i3cm/catalog";
+import { Article, Part } from "@i3cm/catalog";
 
 /**
  * How an article is kept in stock. An article without it is not kept at all. `quantity` and
  * `value` are the totals over all locations and open loans; the average cost is their quotient and
  * is not stored, so no rounding error grows. Written only by the module's operations.
  */
-@ns("stock") @requires(Article) @defaultView({ icon: "item.svg", views: ["stock:items"] }) @iconWeight(20)
+@ns("stock") @requiresAll(Article, Part) @defaultView({ icon: "item.svg", views: ["stock:items"] }) @iconWeight(20)
 export class Item {
   /** `quantity`: counted only, purchases are expensed. `value`: counted and valued. */
   @indexed tracking!: Enum<"quantity" | "value">;
@@ -17,6 +17,8 @@ export class Item {
   value?: Money;
   /** The average cost of one base unit when the stock last ran out; what is found then has it. */
   lastCost?: Decimal<18, 4>;
+  /** How often the article was booked; keeps the names of new objects apart within one order. */
+  bookings!: Int;
 }
 
 /** A place where things are kept, possibly inside another one. */
@@ -52,14 +54,16 @@ export class Movement {
   /** For a change of cost: the part that belongs to pieces no longer in stock. */
   expensed?: Money;
   reason?: string;
+  /** Id of what it was for: a project, a customer, an invoice, a goods receipt. */
+  @indexed concerns?: string;
+  /** Id of the account that asked for it; the module's own account writes the movement. */
+  @indexed by?: string;
   /** The caller's key against booking twice. */
   @unique @indexed key?: string;
   item!: Ref<Item, "movements">;
   from?: Ref<Location, "outgoing">;
   to?: Ref<Location, "incoming">;
   unit?: Ref<Unit, "movements">;
-  /** What it was for: a project, a customer, an invoice, a goods receipt. */
-  concerns?: Ref<AnyObject, "stockMovements">;
 }
 
 /** A single piece with an identity of its own. It is retired, not deleted. */
@@ -87,9 +91,30 @@ export class Loan {
   @indexed dueOn?: LocalDate;
   /** Set once nothing is outstanding. */
   @indexed closedOn?: LocalDate;
-  person!: Ref<Person, "stockLoans">;
+  /** Optional, so that a closed loan can outlive the person. */
+  person?: Ref<Person, "stockLoans">;
   item!: Ref<Item, "loans">;
   unit?: Ref<Unit, "loans">;
+}
+
+/** Goods sold that are still to be handed out, for an object such as an invoice. */
+@ns("stock") @defaultView({ icon: "hand-over.svg", views: ["stock:handOvers"] }) @iconWeight(40)
+export class HandOver {
+  @indexed day!: LocalDate;
+  /** Id of what it is for. */
+  @indexed concerns!: string;
+  @indexed state!: Enum<"open" | "done" | "cancelled">;
+  /** The caller's key against asking twice. */
+  @unique @indexed key?: string;
+}
+
+/** One article to be handed out, sets already taken apart. */
+@ns("stock") @defaultView({ icon: "hand-over.svg" }) @iconWeight(10)
+export class HandOverLine {
+  @partOf handOver!: Ref<HandOver, "lines">;
+  item!: Ref<Item, "handOverLines">;
+  quantity!: Decimal<18, 3>;
+  handed!: Decimal<18, 3>;
 }
 
 /** A stocktaking at one location. Frozen when booked. */
@@ -105,6 +130,8 @@ export class Count {
 export class CountLine {
   @partOf count!: Ref<Count, "lines">;
   item!: Ref<Item, "countLines">;
+  /** What the stock said when the line was counted. */
+  expected?: Decimal<18, 3>;
   counted?: Decimal<18, 3>;
   difference?: Decimal<18, 3>;
 }

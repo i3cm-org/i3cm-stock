@@ -9,6 +9,7 @@
 
 pub mod book;
 pub mod counts;
+pub mod handover;
 pub mod loans;
 pub mod moves;
 pub mod num;
@@ -16,6 +17,7 @@ pub mod num;
 use serde_json::{Map, Value, json};
 
 pub const ARTICLE: &str = "catalog:Article";
+pub const PART: &str = "catalog:Part";
 pub const SET_ITEM: &str = "catalog:SetItem";
 pub const ITEM: &str = "stock:Item";
 pub const LOCATION: &str = "stock:Location";
@@ -23,6 +25,8 @@ pub const LEVEL: &str = "stock:Level";
 pub const MOVEMENT: &str = "stock:Movement";
 pub const UNIT: &str = "stock:Unit";
 pub const LOAN: &str = "stock:Loan";
+pub const HAND_OVER: &str = "stock:HandOver";
+pub const HAND_OVER_LINE: &str = "stock:HandOverLine";
 pub const COUNT: &str = "stock:Count";
 pub const COUNT_LINE: &str = "stock:CountLine";
 pub const SETTINGS: &str = "stock:Settings";
@@ -45,6 +49,12 @@ pub trait Host {
 }
 
 pub fn run(host: &dyn Host, op: &str, p: &Value) -> Result<Value, String> {
+    // the module's account writes the movements, so they name who asked for them
+    let mut named = p.clone();
+    if named.is_object() {
+        named["_by"] = json!(host.me());
+    }
+    let p = &named;
     match op {
         "track" => moves::track(host, p),
         "receive" => moves::receive(host, p),
@@ -57,6 +67,9 @@ pub fn run(host: &dyn Host, op: &str, p: &Value) -> Result<Value, String> {
         "lend" => loans::lend(host, p),
         "takeBack" => loans::take_back(host, p),
         "writeOff" => loans::write_off(host, p),
+        "handOver" => handover::hand_over(host, p),
+        "handOut" => handover::hand_out(host, p),
+        "cancelHandOver" => handover::cancel(host, p),
         "startCount" => counts::start(host, p),
         "countLine" => counts::count_line(host, p),
         "bookCount" => counts::book(host, p),
@@ -198,31 +211,19 @@ pub(crate) fn require(host: &dyn Host, gate: Gate) -> Result<(), String> {
     ))
 }
 
-/// Transaction hook: only the module's account (its first carrier, as which this hook runs) writes
-/// the types it is declared for.
+/// Hook `before` on writing the module's types: only the module's account does. The hook runs in the
+/// identity that writes.
 fn guard_writes(host: &dyn Host, p: &Value) -> Result<Value, String> {
-    let me = host.me();
-    for c in p["changed"].as_array().into_iter().flatten() {
-        let foreign = match &c["by"] {
-            Value::String(s) => *s != me,
-            Value::Array(a) => a.iter().any(|x| x != &json!(me)),
-            _ => true,
-        };
-        // a link another module makes to one of these objects is that module's data
-        let only_links = c["kinds"]
-            .as_array()
-            .is_some_and(|k| !k.is_empty() && k.iter().all(|x| x == "link" || x == "unlink"));
-        if foreign && !only_links {
-            return Err(error(
-                "stock.written_by_module",
-                409,
-                "quantities, movements, units, loans and counts are written only by the stock module",
-                "Use the operations of the stock module.",
-                json!({ "type": p["type"] }),
-            ));
-        }
+    if host.me() == host.system()?.me() {
+        return Ok(json!({}));
     }
-    Ok(json!({}))
+    Err(error(
+        "stock.written_by_module",
+        409,
+        "quantities, movements, units, loans and counts are written only by the stock module",
+        "Use the operations of the stock module.",
+        json!({ "type": p["type"], "on": p["on"] }),
+    ))
 }
 
 #[cfg(test)]

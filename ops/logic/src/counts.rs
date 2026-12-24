@@ -9,7 +9,7 @@ use crate::{
 };
 
 /// Most lines of one count: booking them is one order with a time limit.
-const MAX_LINES: usize = 300;
+const MAX_LINES: usize = 100;
 
 /// `startCount` {location, day?}: one line per article at the location. Articles kept by
 /// identifiers are left out and named in the answer.
@@ -46,7 +46,9 @@ pub fn start(host: &dyn Host, p: &Value) -> Result<Value, String> {
         ));
     }
     let stock = room(sys, "stock")?;
-    let name = format!("count-{location}-{day}");
+    // the number of counts so far keeps names apart when one order starts two
+    let n = all_ends(sys, location, "counts")?.len();
+    let name = format!("count-{location}-{n}");
     let mut ops = vec![
         json!({ "op": "create", "ref": name, "room": stock, "types": { COUNT: { "day": day, "state": "open" } } }),
         json!({ "op": "link", "reference": format!("{COUNT}.location"), "from": name, "to": location }),
@@ -96,8 +98,9 @@ pub fn count_line(host: &dyn Host, p: &Value) -> Result<Value, String> {
     };
     let mut book = Book::open(sys, p, std::slice::from_ref(&item))?;
     let (_, location) = open_count(sys, &count)?;
-    let difference = counted - book.at(&item, &location)?;
-    book.push(json!({ "op": "update", "id": line, "types": { COUNT_LINE: { "counted": num::qty(counted), "difference": num::qty(difference) } } }));
+    let expected = book.at(&item, &location)?;
+    let difference = counted - expected;
+    book.push(json!({ "op": "update", "id": line, "types": { COUNT_LINE: { "counted": num::qty(counted), "expected": num::qty(expected), "difference": num::qty(difference) } } }));
     book.close()?;
     Ok(json!({ "line": line, "difference": num::text(difference, 3) }))
 }
@@ -116,7 +119,8 @@ pub fn book(host: &dyn Host, p: &Value) -> Result<Value, String> {
     }
     let mut book = Book::open(sys, p, &items)?;
     let (_, location) = open_count(sys, count)?;
-    let (mut worth, mut corrected, mut open) = (0, 0, 0);
+    let mut worth = vec![];
+    let (mut corrected, mut open) = (0, 0);
     for line in &lines {
         let view = sys.get(line)?;
         let none = Map::new();
@@ -128,10 +132,19 @@ pub fn book(host: &dyn Host, p: &Value) -> Result<Value, String> {
             open += 1;
             continue;
         };
-        worth += book.correct(&item, &location, difference, Some("stocktaking"))?;
+        if book.at(&item, &location)? + difference < 0 {
+            return Err(error(
+                "stock.count_outdated",
+                409,
+                "so much was taken out since a line was counted that its difference no longer fits",
+                "Count this line again.",
+                json!({ "line": line, "article": item }),
+            ));
+        }
+        worth.push(book.correct(&item, &location, difference, Some("stocktaking"))?);
         corrected += usize::from(difference != 0);
     }
-    within_limit(host, sys, worth)?;
+    within_limit(host, sys, &worth)?;
     book.push(json!({ "op": "update", "id": count, "types": { COUNT: { "state": "booked" } } }));
     book.push(json!({ "op": "freeze", "id": count }));
     book.close()?;

@@ -107,3 +107,20 @@ stock-movements--label-reason = Grund
 stock-movements--label-from = Von
 stock-movements--label-to = Nach
 stock-movements--label-unit = Exemplar
+
+stock-HandOver-name = Herauszugeben seit { $day }
+stock-HandOver-description = Verkaufte Ware, noch herauszugeben
+stock-HandOver--view-description = Herauszugeben seit { $day }
+stock-HandOver-state-open = Offen
+stock-HandOver-state-done = Herausgegeben
+stock-HandOver-state-cancelled = Zurückgenommen
+stock-HandOverLine-name = { $handed } von { $quantity }
+stock-HandOverLine-description = Herauszugebender Artikel
+stock-HandOverLine--view-description = { $handed } von { $quantity } herausgegeben
+
+stock-handOvers--label-_name = Herauszugeben
+stock-handOvers--label-day = Tag
+stock-handOvers--label-state = Stand
+stock-handOvers--label-lines = Zeilen
+stock-handOvers--label-quantity = Menge
+stock-handOvers--label-handed = Herausgegeben

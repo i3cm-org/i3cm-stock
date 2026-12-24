@@ -74,3 +74,14 @@ export const movements = aspect("movements", {
     },
   },
 });
+
+/** Sold goods waiting to be handed out. */
+export const handOvers = aspect("handOvers", {
+  entry: { type: "stock:HandOver", where: "@toHandOut" },
+  nodes: {
+    "stock:HandOver": {
+      attributes: { day: "day", state: "state" },
+      tabs: { lines: { path: "lines", columns: { quantity: "quantity", handed: "handed" } } },
+    },
+  },
+});

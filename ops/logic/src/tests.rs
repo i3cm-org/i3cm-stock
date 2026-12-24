@@ -21,6 +21,8 @@ const OPPOSITE: &[(&str, &str)] = &[
     ("stock:Loan.person", "stockLoans"),
     ("stock:Loan.item", "loans"),
     ("stock:Loan.unit", "loans"),
+    ("stock:HandOverLine.handOver", "lines"),
+    ("stock:HandOverLine.item", "handOverLines"),
     ("stock:Count.location", "counts"),
     ("stock:CountLine.count", "lines"),
     ("stock:CountLine.item", "countLines"),
@@ -31,6 +33,35 @@ const OPPOSITE: &[(&str, &str)] = &[
 
 /// Attributes by type.
 type Object = BTreeMap<String, Map<String, Value>>;
+
+/// Attributes a type declares in `i3cm/types/stock.ts`: a write naming any other fails on the kernel.
+fn declared(t: &str) -> Vec<String> {
+    let source = include_str!("../../../i3cm/types/stock.ts");
+    let class = format!("class {} ", t.split_once(':').unwrap().1);
+    let body = source
+        .split_once(&class)
+        .unwrap_or_else(|| panic!("{t} is not declared"))
+        .1;
+    let body = body.split_once("\n}").unwrap().0;
+    body.lines()
+        .filter(|l| !l.contains("Ref<") && !l.trim_start().starts_with(['*', '/']))
+        .filter_map(|l| {
+            let head = l.split_once([':'])?.0.trim_end_matches(['!', '?']);
+            Some(head.split_whitespace().last()?.to_string())
+        })
+        .collect()
+}
+
+/// Whether the profile `system` of `i3cm/module.ts` gives `art` on the type.
+fn system_may(art: &str, t: &str) -> bool {
+    let source = include_str!("../../../i3cm/module.ts");
+    let profile = source.split_once("{ name: \"system\", assign").unwrap().1;
+    let profile = profile.split_once("] },\n];").unwrap().0;
+    profile.lines().filter(|l| l.contains("sign:")).any(|l| {
+        let (arts, types) = l.split_once("types:").unwrap();
+        arts.contains(&format!("\"{art}\"")) && types.contains(&format!("\"{t}\""))
+    })
+}
 
 #[derive(Default)]
 struct Kernel {
@@ -89,10 +120,14 @@ impl Kernel {
             .collect()
     }
     fn run(&self, op: &str, p: Value) -> Result<Value, Value> {
-        // an order that fails leaves nothing behind
-        let (o, l) = (self.objects.borrow().clone(), self.links.borrow().clone());
         self.refs.borrow_mut().clear();
         self.held.borrow_mut().clear();
+        self.step(op, p)
+    }
+    /// One more operation in the open order: local names stay taken.
+    fn step(&self, op: &str, p: Value) -> Result<Value, Value> {
+        // an order that fails leaves nothing behind
+        let (o, l) = (self.objects.borrow().clone(), self.links.borrow().clone());
         super::run(&Me(self, false), op, &p).map_err(|e| {
             *self.objects.borrow_mut() = o;
             *self.links.borrow_mut() = l;
@@ -144,6 +179,17 @@ impl Kernel {
                 assert_eq!(moved, value, "{article}");
             }
         }
+    }
+}
+
+impl Me<'_> {
+    /// The write names only declared attributes and the module's account may do it.
+    fn known(&self, t: &str, v: &Value, art: &str) {
+        let names = declared(t);
+        for k in v.as_object().unwrap().keys() {
+            assert!(names.contains(k), "{t} has no attribute {k}");
+        }
+        assert!(system_may(art, t), "the module's account may not {art} {t}");
     }
 }
 
@@ -220,6 +266,7 @@ impl Host for Me<'_> {
                     );
                     created[r] = json!(new);
                     for (t, v) in op["types"].as_object().unwrap() {
+                        self.known(t, v, "create");
                         for unique in ["pair", "key", "identifier"] {
                             let Some(x) = v.get(unique) else { continue };
                             if self
@@ -243,6 +290,7 @@ impl Host for Me<'_> {
                 "update" => {
                     let target = id(&op["id"]);
                     for (t, v) in op["types"].as_object().unwrap() {
+                        self.known(t, v, "write");
                         if t == ITEM || t == LEVEL {
                             let item = if t == ITEM {
                                 target.clone()
@@ -265,16 +313,20 @@ impl Host for Me<'_> {
                         }
                     }
                 }
-                "attach" => self.0.add(
-                    &id(&op["id"]),
-                    op["type"].as_str().unwrap(),
-                    op["values"].clone(),
-                ),
-                "link" => self.0.link(
-                    op["reference"].as_str().unwrap(),
-                    &id(&op["from"]),
-                    &id(&op["to"]),
-                ),
+                "attach" => {
+                    let t = op["type"].as_str().unwrap();
+                    self.known(t, &op["values"], "create");
+                    self.0.add(&id(&op["id"]), t, op["values"].clone());
+                }
+                "link" => {
+                    let to = id(&op["to"]);
+                    let readable = self.0.objects.borrow()[&to]
+                        .keys()
+                        .any(|t| system_may("read", t));
+                    assert!(readable, "linking needs read on {to}");
+                    self.0
+                        .link(op["reference"].as_str().unwrap(), &id(&op["from"]), &to);
+                }
                 "unlink" => {
                     let (from, end) = (id(&op["id"]), op["end"].as_str().unwrap());
                     self.0
@@ -282,7 +334,16 @@ impl Host for Me<'_> {
                         .borrow_mut()
                         .retain(|(r, f, _)| !(*f == from && r.split_once('.').unwrap().1 == end));
                 }
-                "freeze" => {}
+                "freeze" => {
+                    let types = self.0.objects.borrow()[&id(&op["id"])]
+                        .keys()
+                        .cloned()
+                        .collect::<Vec<_>>();
+                    assert!(
+                        types.iter().all(|t| system_may("freeze", t)),
+                        "freezing {types:?}"
+                    );
+                }
                 other => panic!("operation {other}"),
             }
         }
@@ -331,7 +392,14 @@ fn club() -> Kernel {
     let k = Kernel::default();
     *k.gates.borrow_mut() = vec![MOVEMENT, LOAN, SETTINGS];
     for a in ["shirt", "paper", "key", "mug", "set", "talk"] {
-        k.add(a, ARTICLE, json!({ "name": a, "unit": "piece", "active": true, "stocked": a != "talk" && a != "set" }));
+        k.add(
+            a,
+            ARTICLE,
+            json!({ "name": a, "unit": "piece", "active": true }),
+        );
+        if a != "set" {
+            k.add(a, PART, json!({ "stocked": a != "talk" }));
+        }
     }
     k.add(
         "office",
@@ -774,6 +842,7 @@ fn each_operation_asks_for_its_profile() {
     k.gates.borrow_mut().clear();
     for (op, profile) in [
         ("issue", "user"),
+        ("handOut", "user"),
         ("receive", "keeper"),
         ("transfer", "keeper"),
         ("returnToSupplier", "keeper"),
@@ -796,17 +865,121 @@ fn each_operation_asks_for_its_profile() {
 #[test]
 fn only_the_module_writes_its_types() {
     let k = club();
-    let hook = |by: Value, kinds: Value| {
-        super::run(
-            &Me(&k, true),
-            "guardWrites",
-            &json!({ "phase": "transaction", "type": MOVEMENT, "changed": [{ "id": "x", "kinds": kinds, "by": by }] }),
+    let p = json!({ "phase": "before", "on": "update", "type": LEVEL, "id": "x" });
+    assert!(super::run(&Me(&k, true), "guardWrites", &p).is_ok());
+    let e = super::run(&Me(&k, false), "guardWrites", &p).unwrap_err();
+    assert!(e.contains("stock.written_by_module"));
+}
+
+#[test]
+fn several_bookings_fit_into_one_order() {
+    let k = club();
+    let receive = json!({ "article": "paper", "location": "office", "quantity": "5" });
+    k.run("receive", receive.clone()).unwrap();
+    k.step(
+        "issue",
+        json!({ "article": "paper", "location": "office", "quantity": "5" }),
+    )
+    .unwrap();
+    k.step("receive", receive).unwrap();
+    k.step("startCount", json!({ "location": "office" }))
+        .unwrap();
+    k.step("startCount", json!({ "location": "office" }))
+        .unwrap();
+    k.sound();
+}
+
+#[test]
+fn a_movement_names_what_it_was_for() {
+    let k = club();
+    k.add(
+        "project",
+        ARTICLE,
+        json!({ "name": "stands for a project" }),
+    );
+    k.run(
+        "receive",
+        json!({ "article": "paper", "location": "office", "quantity": "5" }),
+    )
+    .unwrap();
+    let p =
+        json!({ "article": "paper", "location": "office", "quantity": "1", "concerns": "project" });
+    let m = k.run("issue", p).unwrap()["movements"][0]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_eq!(k.attr(&m, MOVEMENT, "concerns"), "project");
+    assert_eq!(k.attr(&m, MOVEMENT, "by"), "caller");
+    let p =
+        json!({ "article": "paper", "location": "office", "quantity": "1", "concerns": "nowhere" });
+    assert_eq!(
+        k.run("issue", p).unwrap_err()["error_id"],
+        "object.not_found"
+    );
+}
+
+#[test]
+fn a_key_belongs_to_one_kind_of_booking() {
+    let k = club();
+    let p = json!({ "article": "paper", "location": "office", "quantity": "5", "key": "k" });
+    k.run("receive", p.clone()).unwrap();
+    assert_eq!(k.run("issue", p).unwrap_err()["error_id"], "stock.key_used");
+}
+
+#[test]
+fn a_piece_is_received_and_comes_back_as_a_whole() {
+    let k = club();
+    let r = k.run("receive", json!({ "article": "key", "location": "office", "quantity": "2", "serials": ["7", "8"], "key": "gr-7" })).unwrap();
+    for unit in r["units"].as_array().unwrap() {
+        assert_eq!(k.at(unit.as_str().unwrap(), "movements").len(), 1);
+    }
+    let unit = r["units"][0].clone();
+    let loan = k
+        .run(
+            "lend",
+            json!({ "article": "key", "location": "office", "person": "yilmaz", "unit": unit }),
         )
-    };
-    assert!(hook(json!("system"), json!(["create"])).is_ok());
-    assert!(hook(json!("caller"), json!(["create"])).is_err());
-    assert!(hook(json!(["system", "caller"]), json!(["update"])).is_err());
-    assert!(hook(json!("caller"), json!(["link"])).is_ok());
+        .unwrap()["loan"]
+        .clone();
+    for op in ["takeBack", "writeOff"] {
+        let e = k
+            .run(
+                op,
+                json!({ "loan": loan, "location": "office", "reason": "r", "quantity": "0.5" }),
+            )
+            .unwrap_err();
+        assert_eq!(e["params"]["parameter"], "quantity", "{op}");
+    }
+    k.sound();
+}
+
+#[test]
+fn a_count_overtaken_by_events_says_which_line() {
+    let k = club();
+    paper(&k, "10");
+    let count = k
+        .run("startCount", json!({ "location": "office" }))
+        .unwrap()["count"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let line = k.at(&count, "lines")[0].clone();
+    k.run("countLine", json!({ "line": line, "counted": "4" }))
+        .unwrap();
+    k.run(
+        "issue",
+        json!({ "article": "paper", "location": "office", "quantity": "8" }),
+    )
+    .unwrap();
+    let e = k.run("bookCount", json!({ "count": count })).unwrap_err();
+    assert_eq!(
+        (&e["error_id"], &e["params"]["line"]),
+        (&json!("stock.count_outdated"), &json!(line))
+    );
+    k.run("countLine", json!({ "line": line, "counted": "2" }))
+        .unwrap();
+    k.run("bookCount", json!({ "count": count })).unwrap();
+    k.sound();
 }
 
 #[test]
@@ -852,4 +1025,78 @@ fn identifiers_and_value_exclude_each_other() {
             "stock.serialized_value"
         );
     }
+}
+
+#[test]
+fn what_is_sold_leaves_when_it_is_handed_out() {
+    let k = club();
+    k.add(
+        "invoice",
+        ARTICLE,
+        json!({ "name": "stands for an invoice" }),
+    );
+    shirts(&k, "10", "8");
+    let p = json!({ "concerns": "invoice", "key": "inv-1", "lines": [{ "article": "shirt", "quantity": "4" }, { "article": "talk", "quantity": "1" }] });
+    // who writes invoices need not have a profile of the stock
+    let gates = k.gates.take();
+    let r = k.run("handOver", p.clone()).unwrap();
+    k.gates.replace(gates);
+    assert_eq!(
+        r["open"],
+        json!([{ "article": "shirt", "quantity": "4.000" }])
+    );
+    assert_eq!(k.level("shirt", "office"), "10.000");
+    assert_eq!(k.run("handOver", p).unwrap()["repeated"], true);
+    let line = k.all(HAND_OVER_LINE)[0].clone();
+    k.run(
+        "handOut",
+        json!({ "line": line, "location": "office", "quantity": "1" }),
+    )
+    .unwrap();
+    assert_eq!(
+        k.run("handOut", json!({ "line": line, "location": "office" }))
+            .unwrap()["open"],
+        "0.000"
+    );
+    assert_eq!(k.level("shirt", "office"), "6.000");
+    assert_eq!(
+        k.attr(r["handOver"].as_str().unwrap(), HAND_OVER, "state"),
+        "done"
+    );
+    assert_eq!(
+        k.run("handOut", json!({ "line": line, "location": "office" }))
+            .unwrap_err()["error_id"],
+        "stock.not_to_hand_out"
+    );
+    k.sound();
+}
+
+#[test]
+fn handed_over_at_once_as_far_as_it_is_there() {
+    let k = club();
+    k.add(
+        "invoice",
+        ARTICLE,
+        json!({ "name": "stands for an invoice" }),
+    );
+    shirts(&k, "3", "8");
+    let p = json!({ "concerns": "invoice", "now": true, "location": "office", "lines": [{ "article": "shirt", "quantity": "4" }] });
+    let r = k.run("handOver", p).unwrap();
+    assert_eq!(
+        r["open"],
+        json!([{ "article": "shirt", "quantity": "1.000" }])
+    );
+    assert_eq!(k.level("shirt", "office"), "0.000");
+    assert_eq!(
+        k.run("cancelHandOver", json!({ "concerns": "invoice" }))
+            .unwrap()["cancelled"],
+        1
+    );
+    let line = k.all(HAND_OVER_LINE)[0].clone();
+    assert_eq!(
+        k.run("handOut", json!({ "line": line, "location": "office" }))
+            .unwrap_err()["params"]["open"],
+        "0.000"
+    );
+    k.sound();
 }
