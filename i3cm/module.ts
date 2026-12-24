@@ -64,6 +64,7 @@ export const operations: OperationDef[] = [
   { name: "countLine", impersonates: ["system"] },
   { name: "bookCount", impersonates: ["system"] },
   { name: "guardWrites", impersonates: ["system"], hookOnly: true },
+  { name: "guardPerson", impersonates: ["system"], hookOnly: true },
 ];
 /**
  * Only the module's account writes these types and links their own ends, whoever starts the order.
@@ -122,4 +123,23 @@ export const hooks: HookDef[] = [
   { type: "stock:CountLine", on: "unlink", end: "count", phase: "before", op: "guardWrites" },
   { type: "stock:CountLine", on: "link", end: "item", phase: "before", op: "guardWrites" },
   { type: "stock:CountLine", on: "unlink", end: "item", phase: "before", op: "guardWrites" },
+  { type: "stock:Movement", on: "link", end: "item", phase: "before", op: "guardWrites" },
+  { type: "stock:Movement", on: "unlink", end: "item", phase: "before", op: "guardWrites" },
+  { type: "stock:Movement", on: "link", end: "from", phase: "before", op: "guardWrites" },
+  { type: "stock:Movement", on: "unlink", end: "from", phase: "before", op: "guardWrites" },
+  { type: "stock:Movement", on: "link", end: "to", phase: "before", op: "guardWrites" },
+  { type: "stock:Movement", on: "unlink", end: "to", phase: "before", op: "guardWrites" },
+  { type: "stock:Movement", on: "link", end: "unit", phase: "before", op: "guardWrites" },
+  { type: "stock:Movement", on: "unlink", end: "unit", phase: "before", op: "guardWrites" },
+  { type: "stock:Item", on: "freeze", phase: "before", op: "guardWrites" },
+  { type: "stock:Level", on: "freeze", phase: "before", op: "guardWrites" },
+  { type: "stock:Movement", on: "freeze", phase: "before", op: "guardWrites" },
+  { type: "stock:Unit", on: "freeze", phase: "before", op: "guardWrites" },
+  { type: "stock:Loan", on: "freeze", phase: "before", op: "guardWrites" },
+  { type: "stock:HandOver", on: "freeze", phase: "before", op: "guardWrites" },
+  { type: "stock:HandOverLine", on: "freeze", phase: "before", op: "guardWrites" },
+  { type: "stock:Count", on: "freeze", phase: "before", op: "guardWrites" },
+  { type: "stock:CountLine", on: "freeze", phase: "before", op: "guardWrites" },
+  /** Whoever still has something of ours is not deleted. */
+  { type: "base:Person", on: "delete", phase: "before", op: "guardPerson" },
 ];

@@ -205,3 +205,24 @@ pub fn write_off(host: &dyn Host, p: &Value) -> Result<Value, String> {
     book.close()?;
     Ok(json!({ "loan": loan, "outstanding": num::text(o.outstanding - q, 3) }))
 }
+
+/// Hook `before` on deleting a person: not while something lent to them is outstanding.
+pub fn guard_person(host: &dyn Host, p: &Value) -> Result<Value, String> {
+    let sys = host.system()?;
+    let sys = sys.as_ref();
+    let Some(person) = text(p, "id") else {
+        return Ok(json!({}));
+    };
+    for loan in crate::all_ends(sys, person, "stockLoans")? {
+        if read(sys, &loan)?.1.outstanding > 0 {
+            return Err(error(
+                "stock.person_has_loans",
+                409,
+                "something of the stock is still lent to this person",
+                "Take it back or write it off first.",
+                json!({ "person": person }),
+            ));
+        }
+    }
+    Ok(json!({}))
+}

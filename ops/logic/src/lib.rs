@@ -75,6 +75,7 @@ pub fn run(host: &dyn Host, op: &str, p: &Value) -> Result<Value, String> {
         "countLine" => counts::count_line(host, p),
         "bookCount" => counts::book(host, p),
         "guardWrites" => guard_writes(host, p),
+        "guardPerson" => loans::guard_person(host, p),
         _ => Err(error(
             "stock.unknown_operation",
             404,

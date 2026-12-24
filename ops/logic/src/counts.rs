@@ -19,6 +19,17 @@ pub fn start(host: &dyn Host, p: &Value) -> Result<Value, String> {
     let sys = host.system()?;
     let sys = sys.as_ref();
     check_location(sys, location, false)?;
+    for count in crate::book::all(sys, COUNT, &json!({ "state": "open" }))? {
+        if first_end(&sys.get(&count)?, "location").as_deref() == Some(location) {
+            return Err(error(
+                "stock.count_open",
+                409,
+                "a count of this location is still open",
+                "Book it first.",
+                json!({ "count": count }),
+            ));
+        }
+    }
     let day = match date(p, "day")? {
         Some(d) => d,
         None => sys.today()?,
@@ -100,7 +111,8 @@ pub fn count_line(host: &dyn Host, p: &Value) -> Result<Value, String> {
     let (_, location) = open_count(sys, &count)?;
     let expected = book.at(&item, &location)?;
     let difference = counted - expected;
-    book.push(json!({ "op": "update", "id": line, "types": { COUNT_LINE: { "counted": num::qty(counted), "expected": num::qty(expected), "difference": num::qty(difference) } } }));
+    let corrections = book.corrections(&item, &location)?;
+    book.push(json!({ "op": "update", "id": line, "types": { COUNT_LINE: { "counted": num::qty(counted), "expected": num::qty(expected), "corrections": corrections, "difference": num::qty(difference) } } }));
     book.close()?;
     Ok(json!({ "line": line, "difference": num::text(difference, 3) }))
 }
@@ -132,11 +144,15 @@ pub fn book(host: &dyn Host, p: &Value) -> Result<Value, String> {
             open += 1;
             continue;
         };
-        if book.at(&item, &location)? + difference < 0 {
+        // a correction since then has booked the same difference already
+        let since = l.get("corrections").and_then(Value::as_i64);
+        if since != Some(book.corrections(&item, &location)?)
+            || book.at(&item, &location)? + difference < 0
+        {
             return Err(error(
                 "stock.count_outdated",
                 409,
-                "so much was taken out since a line was counted that its difference no longer fits",
+                "the stock was corrected, or too much taken out, since a line was counted",
                 "Count this line again.",
                 json!({ "line": line, "article": item }),
             ));

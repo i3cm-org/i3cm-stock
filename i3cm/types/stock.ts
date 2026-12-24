@@ -38,6 +38,8 @@ export class Level {
   minimum?: Decimal<18, 3>;
   /** Whether the quantity is below the minimum; kept by the module for `@belowMinimum`. */
   @indexed below!: boolean;
+  /** How often the quantity was corrected; a count taken before a correction is out of date. */
+  corrections!: Int;
   item!: Ref<Item, "levels">;
   location!: Ref<Location, "levels">;
 }
@@ -133,6 +135,8 @@ export class CountLine {
   /** What the stock said when the line was counted. */
   expected?: Decimal<18, 3>;
   counted?: Decimal<18, 3>;
+  /** The corrections of the level when the line was counted. */
+  corrections?: Int;
   difference?: Decimal<18, 3>;
 }
 

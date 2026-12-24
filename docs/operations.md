@@ -18,9 +18,9 @@ in the tenant's time zone.
 | `takeBack` | `loan`, `location`, `quantity`?, `condition`?, `day`? | `outstanding` | `keeper` |
 | `writeOff` | `loan`, `reason`, `quantity`?, `day`? | `outstanding` | `keeper` |
 | `retire` | `unit`, `reason`, `day`? | `movement` | `keeper` |
-| `handOver` | `concerns`, `lines` (`[{article, quantity}]`), `now`?, `location`?, `day`?, `key`? | `handOver`, `open` | read on `concerns`; with `now` also `user` |
+| `handOver` | `concerns`, `lines` (`[{article, quantity}]`), `now`?, `location`?, `day`?, `key`? | `handOver`, `open` | see below; with `now` always `user` |
 | `handOut` | `line`, `location`, `quantity`?, `units`?, `day`? | `open` | `user` |
-| `cancelHandOver` | `concerns` | `cancelled` | read on `concerns` |
+| `cancelHandOver` | `concerns` | `cancelled` | see below |
 | `startCount` | `location`, `day`? | `count`, `lines`, `skipped` | `keeper` |
 | `countLine` | `line`, `counted` | `difference` | `keeper` |
 | `bookCount` | `count`, `day`? | `corrected`, `notCounted` | `keeper` |
@@ -36,10 +36,13 @@ in the tenant's time zone.
   is the account that asked for the booking.
 - **`handOver`** notes what was sold and is still to be handed out; `handOut` takes it out of the stock.
   With `now` what is there leaves at once and only the rest stays open. What is not kept in stock is
-  passed over; if nothing is left, `handOver` is `null`.
+  passed over; if nothing is left, `handOver` is `null`. Without `now` it and `cancelHandOver` are for
+  users of the stock and for whoever may make another object of the type of `concerns` where that lies,
+  such as someone who writes invoices; the latter get no `open` in the answer.
 - **A set** is taken out by its parts, or not at all when one is missing. Parts without stock, such as
   services, are passed over.
-- Corrections worth more than `correctionLimit` of the settings need the profile `manager`.
+- Corrections worth more than `correctionLimit` of the settings need the profile `manager`. As long as
+  no `stock:Settings` with a limit exists, there is none.
 
 The named filter `@stock:belowMinimum` holds for a `stock:Level` below its minimum. A module that
 requires `stock` can bind a hook to entering and leaving it.
@@ -65,6 +68,8 @@ requires `stock` can bind a hook to entering and leaving it.
 | `stock.key_used` | 409 | the key belongs to another kind of booking |
 | `stock.not_to_hand_out` | 409 | less is still to be handed out (`open`) |
 | `stock.count_booked` | 409 | the count is booked |
-| `stock.count_outdated` | 409 | so much was taken out since a line was counted that its difference no longer fits (`line`) |
+| `stock.count_open` | 409 | a count of this location is still open |
+| `stock.count_outdated` | 409 | the stock was corrected, or too much taken out, since a line was counted (`line`) |
+| `stock.person_has_loans` | 409 | a person is to be deleted who still has something of the stock |
 | `stock.count_too_large` | 422 | more than 100 articles at the location |
 | `stock.written_by_module` | 409 | something other than the module writes its data |

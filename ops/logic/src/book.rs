@@ -31,6 +31,7 @@ struct LevelState {
     id: Option<String>,
     qty: i128,
     minimum: Option<i128>,
+    corrections: i64,
     dirty: bool,
 }
 
@@ -111,6 +112,17 @@ pub fn check_location(sys: &dyn Host, id: &str, incoming: bool) -> Result<(), St
         ));
     }
     Ok(())
+}
+
+/// The ids of the objects of a type with these values.
+pub fn all(sys: &dyn Host, t: &str, equals: &Value) -> Result<Vec<String>, String> {
+    let found = sys.query(t, &json!({ "equals": equals }))?;
+    Ok(found
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|o| o["id"].as_str().map(String::from))
+        .collect())
 }
 
 /// The movement booked before with this key, if any. A key used for another kind of booking is a
@@ -209,6 +221,7 @@ impl<'a> Book<'a> {
                         id: Some(id.to_string()),
                         qty: num::parse(l.get("quantity").unwrap_or(&Value::Null), 3).unwrap_or(0),
                         minimum: l.get("minimum").and_then(|m| num::parse(m, 3)),
+                        corrections: l.get("corrections").and_then(Value::as_i64).unwrap_or(0),
                         dirty: false,
                     }
                 }
@@ -216,6 +229,7 @@ impl<'a> Book<'a> {
                     id: None,
                     qty: 0,
                     minimum: None,
+                    corrections: 0,
                     dirty: false,
                 },
             };
@@ -226,6 +240,11 @@ impl<'a> Book<'a> {
 
     pub fn at(&mut self, item: &str, location: &str) -> Result<i128, String> {
         Ok(self.level(item, location)?.qty)
+    }
+
+    /// How often the level was corrected.
+    pub fn corrections(&mut self, item: &str, location: &str) -> Result<i64, String> {
+        Ok(self.level(item, location)?.corrections)
     }
 
     pub fn put(&mut self, item: &str, location: &str, q: i128) -> Result<(), String> {
@@ -394,6 +413,7 @@ impl<'a> Book<'a> {
         } else {
             self.put(item, location, q)?
         }
+        self.level(item, location)?.corrections += 1;
         let cents = worth.map(|w| w * sign);
         self.total(item, diff, cents);
         let about = if sign < 0 {
@@ -446,6 +466,7 @@ impl<'a> Book<'a> {
                 "quantity": num::qty(l.qty),
                 "minimum": l.minimum.map_or(Value::Null, num::qty),
                 "below": l.minimum.is_some_and(|m| l.qty < m),
+                "corrections": l.corrections,
             });
             if let Some(id) = &l.id {
                 ops.push(json!({ "op": "update", "id": id, "types": { LEVEL: v } }));

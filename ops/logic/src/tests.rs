@@ -910,8 +910,16 @@ fn several_bookings_fit_into_one_order() {
     )
     .unwrap();
     k.step("receive", receive).unwrap();
-    k.step("startCount", json!({ "location": "office" }))
-        .unwrap();
+    let first = k
+        .step("startCount", json!({ "location": "office" }))
+        .unwrap()["count"]
+        .clone();
+    assert_eq!(
+        k.step("startCount", json!({ "location": "office" }))
+            .unwrap_err()["error_id"],
+        "stock.count_open"
+    );
+    k.step("bookCount", json!({ "count": first })).unwrap();
     k.step("startCount", json!({ "location": "office" }))
         .unwrap();
     k.sound();
@@ -1065,14 +1073,16 @@ fn what_is_sold_leaves_when_it_is_handed_out() {
     );
     shirts(&k, "10", "8");
     let p = json!({ "concerns": "invoice", "key": "inv-1", "lines": [{ "article": "shirt", "quantity": "4" }, { "article": "talk", "quantity": "1" }] });
-    // who writes invoices need not have a profile of the stock
+    // who writes invoices needs no profile of the stock; who can only read them may not ask
     let gates = k.gates.take();
-    let r = k.run("handOver", p.clone()).unwrap();
-    k.gates.replace(gates);
     assert_eq!(
-        r["open"],
-        json!([{ "article": "shirt", "quantity": "4.000" }])
+        k.run("handOver", p.clone()).unwrap_err()["error_id"],
+        "stock.not_allowed"
     );
+    *k.gates.borrow_mut() = vec![ARTICLE];
+    let r = k.run("handOver", p.clone()).unwrap();
+    assert!(r.get("open").is_none());
+    k.gates.replace(gates);
     assert_eq!(k.level("shirt", "office"), "10.000");
     assert_eq!(k.run("handOver", p).unwrap()["repeated"], true);
     let line = k.all(HAND_OVER_LINE)[0].clone();
@@ -1127,4 +1137,52 @@ fn handed_over_at_once_as_far_as_it_is_there() {
         "0.000"
     );
     k.sound();
+}
+
+#[test]
+fn a_correction_after_counting_is_not_booked_twice() {
+    let k = club();
+    paper(&k, "8");
+    let count = k
+        .run("startCount", json!({ "location": "office" }))
+        .unwrap()["count"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let line = k.at(&count, "lines")[0].clone();
+    k.run("countLine", json!({ "line": line, "counted": "5" }))
+        .unwrap();
+    // someone takes one out and finds the same difference
+    k.run(
+        "issue",
+        json!({ "article": "paper", "location": "office", "quantity": "1", "left": "4" }),
+    )
+    .unwrap();
+    assert_eq!(
+        k.run("bookCount", json!({ "count": count })).unwrap_err()["error_id"],
+        "stock.count_outdated"
+    );
+    k.run("countLine", json!({ "line": line, "counted": "4" }))
+        .unwrap();
+    k.run("bookCount", json!({ "count": count })).unwrap();
+    assert_eq!(k.level("paper", "office"), "4.000");
+    k.sound();
+}
+
+#[test]
+fn a_person_with_something_of_ours_is_not_deleted() {
+    let k = club();
+    paper(&k, "3");
+    let loan = k.run("lend", json!({ "article": "paper", "location": "office", "person": "yilmaz", "quantity": "2" })).unwrap()["loan"].clone();
+    let delete = || {
+        super::run(
+            &Me(&k, false),
+            "guardPerson",
+            &json!({ "phase": "before", "on": "delete", "type": PERSON, "id": "yilmaz" }),
+        )
+    };
+    assert!(delete().unwrap_err().contains("stock.person_has_loans"));
+    k.run("takeBack", json!({ "loan": loan, "location": "office" }))
+        .unwrap();
+    assert!(delete().is_ok());
 }

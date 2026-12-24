@@ -11,7 +11,9 @@ module.
    article therefore run one after the other.
 3. The booking is worked out in memory (`ops/logic/src/book.rs`) and written at once.
 4. Before every write the hook `guardWrites` refuses quantities, movements, pieces, loans, counts and
-   hand-overs that anyone but the module's account writes or links, administrators included.
+   hand-overs that anyone but the module's account writes, links, freezes or deletes, administrators
+   included. Placing and moving objects between rooms runs no hooks in the kernel: do not give
+   people the rights `place` and `remove` on these types.
 
 ## Quantities and values
 
@@ -28,7 +30,8 @@ Quantities are integers in thousandths and amounts integers in cents while the m
 
 ## Not built yet
 
-- A posting of the value movements for bookkeeping
+- Taking an article out of the stock-keeping again
+- The value of sold goods that come back: `receive` takes the cost the caller names
 - A task for loans that are overdue
 - Counting pieces with an identifier
 

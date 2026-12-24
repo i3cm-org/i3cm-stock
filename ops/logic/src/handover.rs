@@ -5,11 +5,11 @@ use std::collections::BTreeMap;
 
 use serde_json::{Value, json};
 
-use crate::book::{About, Book, check_location};
+use crate::book::{About, Book, all, check_location};
 use crate::moves::{check_concerns, check_units, dissolve, unit_gone, units_of};
 use crate::{
-    Gate, HAND_OVER, HAND_OVER_LINE, Host, ITEM, all_ends, bad, error, first_end, needed, num,
-    part, quantity, require, text,
+    Gate, HAND_OVER, HAND_OVER_LINE, Host, ITEM, all_ends, bad, date, error, first_end, needed,
+    num, part, quantity, require, room, text,
 };
 
 fn take(book: &mut Book, item: &str, location: &str, q: i128) -> Result<(), String> {
@@ -30,26 +30,77 @@ fn take(book: &mut Book, item: &str, location: &str, q: i128) -> Result<(), Stri
     Ok(())
 }
 
-/// `handOver` {concerns, lines: [{article, quantity}], now?, location?, day?, key?}: what is to be
-/// handed out for an invoice. With `now`, what is there leaves `location` at once and only the rest
-/// stays open: an invoice does not fail because the shelf is empty. Without `now` nothing leaves the
-/// stock, so anyone who can read `concerns` may ask: who writes invoices need not know the stock.
-pub fn hand_over(host: &dyn Host, p: &Value) -> Result<Value, String> {
-    if p["now"] == true {
-        require(host, Gate::User)?;
+/// Most lines of one call.
+const MAX_LINES: usize = 200;
+
+/// Asking and cancelling is for whoever works with the object it is for: who may make another object
+/// of its type where it lies, such as someone who writes invoices, or a user of the stock. Reading it
+/// is not enough, and an invoice that is already frozen can still be cancelled.
+fn may_ask(host: &dyn Host, concerns: &str) -> Result<(), String> {
+    let view = host.get(concerns)?;
+    if crate::allows(host, Gate::User)? {
+        return Ok(());
     }
-    let concerns = needed(p, "concerns")?;
-    check_concerns(host, p)?;
-    let sys = host.system()?;
-    let sys = sys.as_ref();
-    if let Some(key) = text(p, "key") {
-        let found = sys.query(HAND_OVER, &json!({ "equals": { "key": key } }))?;
-        if let Some(id) = found[0]["id"].as_str() {
-            return Ok(json!({ "handOver": id, "repeated": true }));
+    for t in view["parts"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|p| p["type"].as_str())
+    {
+        if host.may(concerns, &format!("create@{t}"))? {
+            return Ok(());
         }
     }
+    Err(error(
+        "stock.not_allowed",
+        422,
+        "you may not ask for goods for this object",
+        "Ask someone who may make such objects, or for the profile named here.",
+        json!({ "profile": "stock:user" }),
+    ))
+}
+
+/// `handOver` {concerns, lines: [{article, quantity}], now?, location?, day?, key?}: what is to be
+/// handed out for an invoice. With `now`, what is there leaves `location` at once and only the rest
+/// stays open: an invoice does not fail because the shelf is empty. Without `now` nothing is booked
+/// and no article is held.
+pub fn hand_over(host: &dyn Host, p: &Value) -> Result<Value, String> {
+    let concerns = needed(p, "concerns")?;
+    let now = if p["now"] == true {
+        require(host, Gate::User)?;
+        check_concerns(host, p)?;
+        Some(needed(p, "location")?)
+    } else {
+        may_ask(host, concerns)?;
+        None
+    };
+    let lines = p["lines"].as_array().map(Vec::as_slice).unwrap_or_default();
+    if lines.is_empty() || lines.len() > MAX_LINES {
+        return Err(bad(
+            "lines",
+            "Pass 1 to 200 lines as [{article, quantity}].",
+        ));
+    }
+    let sys = host.system()?;
+    let sys = sys.as_ref();
+    if let Some(key) = text(p, "key")
+        && let Some(id) = all(sys, HAND_OVER, &json!({ "key": key }))?.first()
+    {
+        let view = sys.get(id)?;
+        let was = part(&view, HAND_OVER).and_then(|h| h.get("concerns"));
+        if was != Some(&json!(concerns)) {
+            return Err(error(
+                "stock.key_used",
+                409,
+                "the key belongs to another booking",
+                "Use a key of its own for each booking.",
+                json!({ "key": key }),
+            ));
+        }
+        return Ok(json!({ "handOver": id, "repeated": true }));
+    }
     let mut pieces: BTreeMap<String, i128> = BTreeMap::new();
-    for line in p["lines"].as_array().into_iter().flatten() {
+    for line in lines {
         for (piece, q) in dissolve(sys, needed(line, "article")?, quantity(line, "quantity")?)? {
             // what is not kept in stock is nobody's task here
             if part(&sys.get(&piece)?, ITEM).is_some() {
@@ -60,30 +111,25 @@ pub fn hand_over(host: &dyn Host, p: &Value) -> Result<Value, String> {
     if pieces.is_empty() {
         return Ok(json!({ "handOver": null, "open": [] }));
     }
-    let now = if p["now"] == true {
-        Some(needed(p, "location")?)
-    } else {
-        None
-    };
-    if let Some(l) = now {
-        check_location(sys, l, false)?;
-    }
-    let ids: Vec<String> = pieces.keys().cloned().collect();
-    let mut book = Book::open(sys, p, &ids)?;
     let mut handed: BTreeMap<&str, i128> = BTreeMap::new();
+    let mut book = None;
     if let Some(location) = now {
+        check_location(sys, location, false)?;
+        let ids: Vec<String> = pieces.keys().cloned().collect();
+        let mut b = Book::open(sys, p, &ids)?;
         for (item, q) in &pieces {
             // a piece with an identifier has to be named, so it stays open
-            let there = if book.item(item).serialized {
+            let there = if b.item(item).serialized {
                 0
             } else {
-                book.at(item, location)?.min(*q)
+                b.at(item, location)?.min(*q)
             };
             if there > 0 {
-                take(&mut book, item, location, there)?;
+                take(&mut b, item, location, there)?;
                 handed.insert(item, there);
             }
         }
+        book = Some(b);
     }
     let rest = |item: &str, q: i128| q - handed.get(item).copied().unwrap_or(0);
     let open: Vec<Value> = pieces
@@ -91,21 +137,40 @@ pub fn hand_over(host: &dyn Host, p: &Value) -> Result<Value, String> {
         .filter(|(i, q)| rest(i, **q) > 0)
         .map(|(i, q)| json!({ "article": i, "quantity": num::text(rest(i, *q), 3) }))
         .collect();
-    let r = book.local("hand-over");
-    let mut v = json!({ "day": book.day, "concerns": concerns, "state": if open.is_empty() { "done" } else { "open" } });
+    let day = match date(p, "day")? {
+        Some(d) => d,
+        None => sys.today()?,
+    };
+    // the number so far keeps names apart when one order asks twice for the same object
+    let n = all(sys, HAND_OVER, &json!({ "concerns": concerns }))?.len();
+    let r = format!("hand-over-{concerns}-{n}");
+    let stock = room(sys, "stock")?;
+    let mut v = json!({ "day": day, "concerns": concerns, "state": if open.is_empty() { "done" } else { "open" } });
     if let Some(key) = text(p, "key") {
         v["key"] = json!(key);
     }
-    let room = book.room.clone();
-    book.push(json!({ "op": "create", "ref": r, "room": room, "types": { HAND_OVER: v } }));
-    for (item, q) in &pieces {
-        let line = book.local("hand-over-line");
+    let mut ops =
+        vec![json!({ "op": "create", "ref": r, "room": stock, "types": { HAND_OVER: v } })];
+    for (i, (item, q)) in pieces.iter().enumerate() {
+        let line = format!("{r}-{i}");
         let h = handed.get(item.as_str()).copied().unwrap_or(0);
-        book.push(json!({ "op": "create", "ref": line, "room": room, "types": { HAND_OVER_LINE: { "quantity": num::qty(*q), "handed": num::qty(h) } } }));
-        book.push(json!({ "op": "link", "reference": format!("{HAND_OVER_LINE}.handOver"), "from": line, "to": r }));
-        book.push(json!({ "op": "link", "reference": format!("{HAND_OVER_LINE}.item"), "from": line, "to": item }));
+        ops.push(json!({ "op": "create", "ref": line, "room": stock, "types": { HAND_OVER_LINE: { "quantity": num::qty(*q), "handed": num::qty(h) } } }));
+        ops.push(json!({ "op": "link", "reference": format!("{HAND_OVER_LINE}.handOver"), "from": line, "to": r }));
+        ops.push(json!({ "op": "link", "reference": format!("{HAND_OVER_LINE}.item"), "from": line, "to": item }));
     }
-    let done = book.close()?;
+    let done = match book {
+        Some(mut b) => {
+            for op in ops {
+                b.push(op);
+            }
+            b.close()?
+        }
+        None => sys.order(&Value::Array(ops))?,
+    };
+    // whoever only asks learns nothing about sets and stock they could not read
+    if now.is_none() && !crate::allows(host, Gate::User)? {
+        return Ok(json!({ "handOver": done[r.as_str()] }));
+    }
     Ok(json!({ "handOver": done[r.as_str()], "open": open }))
 }
 
@@ -130,6 +195,8 @@ pub fn hand_out(host: &dyn Host, p: &Value) -> Result<Value, String> {
         return Err(bad("line", "Pass the id of a stock:HandOverLine."));
     };
     check_location(sys, location, false)?;
+    // first the hand-over, so that its lines and a cancellation run one after the other
+    sys.order(&json!([{ "op": "hold", "id": whole }]))?;
     let mut book = Book::open(sys, p, std::slice::from_ref(&item))?;
     // read again: another booking may have changed it before the article was held
     let view = sys.get(line)?;
@@ -185,25 +252,38 @@ pub fn hand_out(host: &dyn Host, p: &Value) -> Result<Value, String> {
 }
 
 /// `cancelHandOver` {concerns}: what is still open for this object is no longer to be handed out.
-/// What was handed out comes back with `receive`. For anyone who can read `concerns`, like asking.
+/// What was handed out comes back with `receive`. For whoever may ask.
 pub fn cancel(host: &dyn Host, p: &Value) -> Result<Value, String> {
     let concerns = needed(p, "concerns")?;
-    check_concerns(host, p)?;
+    may_ask(host, concerns)?;
     let sys = host.system()?;
     let sys = sys.as_ref();
-    let found = sys.query(
+    let mut ids = all(
+        sys,
         HAND_OVER,
-        &json!({ "equals": { "concerns": concerns, "state": "open" } }),
+        &json!({ "concerns": concerns, "state": "open" }),
     )?;
-    let ops: Vec<Value> = found
-        .as_array()
-        .into_iter()
-        .flatten()
-        .map(|h| json!({ "op": "update", "id": h["id"], "types": { HAND_OVER: { "state": "cancelled" } } }))
+    ids.sort();
+    if ids.is_empty() {
+        return Ok(json!({ "cancelled": 0 }));
+    }
+    let holds = ids
+        .iter()
+        .map(|id| json!({ "op": "hold", "id": id }))
         .collect();
-    let n = ops.len();
-    if n > 0 {
+    sys.order(&Value::Array(holds))?;
+    // someone may have handed out the rest before they were held
+    ids = all(
+        sys,
+        HAND_OVER,
+        &json!({ "concerns": concerns, "state": "open" }),
+    )?;
+    let ops: Vec<Value> = ids
+        .iter()
+        .map(|id| json!({ "op": "update", "id": id, "types": { HAND_OVER: { "state": "cancelled" } } }))
+        .collect();
+    if !ops.is_empty() {
         sys.order(&Value::Array(ops))?;
     }
-    Ok(json!({ "cancelled": n }))
+    Ok(json!({ "cancelled": ids.len() }))
 }
