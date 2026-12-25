@@ -1,4 +1,4 @@
-import { ns, partOf, requiresAll, autoFreeze, indexed, searchable, unique, defaultView, iconWeight, Ref, Enum, LocalDate, Money, Decimal, Int } from "@i3cm/lib";
+import { ns, partOf, requires, requiresAll, autoFreeze, indexed, searchable, unique, defaultView, iconWeight, Ref, Enum, LocalDate, Money, Decimal, Int } from "@i3cm/lib";
 import { ModuleConfig, Person } from "@i3cm/base";
 import { Article, Part } from "@i3cm/catalog";
 
@@ -11,12 +11,14 @@ import { Article, Part } from "@i3cm/catalog";
 export class Item {
   /** `quantity`: counted only, purchases are expensed. `value`: counted and valued. */
   @indexed tracking!: Enum<"quantity" | "value">;
-  /** Every piece has an identifier and is a `Unit`. */
+  /** Every piece is a `Thing` of its own; what it is worth is told by accounting, not here. */
   @indexed serialized!: boolean;
   quantity!: Decimal<18, 3>;
   value?: Money;
   /** The average cost of one base unit when the stock last ran out; what is found then has it. */
   lastCost?: Decimal<18, 4>;
+  /** The stock group, such as "goods for sale"; accounting chooses its account by it. */
+  @indexed group?: string;
   /** How often the article was booked; keeps the names of new objects apart within one order. */
   bookings!: Int;
 }
@@ -62,28 +64,53 @@ export class Movement {
   @indexed by?: string;
   /** The caller's key against booking twice. */
   @unique @indexed key?: string;
-  item!: Ref<Item, "movements">;
+  /** None for a thing that belongs to no article. */
+  item?: Ref<Item, "movements">;
   from?: Ref<Location, "outgoing">;
   to?: Ref<Location, "incoming">;
-  unit?: Ref<Unit, "movements">;
+  thing?: Ref<Thing, "movements">;
 }
 
-/** A single piece with an identity of its own. It is retired, not deleted. */
-@ns("stock") @defaultView({ icon: "unit.svg", views: ["stock:units"] }) @iconWeight(40)
-export class Unit {
-  @unique @indexed @searchable identifier!: string;
+/**
+ * The inventory: where a single thing is. It needs no other type: it stands alone, as a piece of an
+ * article or as a thing with a name of its own, or it is attached to an object of another module, such
+ * as a vehicle. A thing with a history is retired, not deleted.
+ */
+@ns("stock") @defaultView({ icon: "thing.svg", views: ["stock:things"] }) @iconWeight(5)
+export class Thing {
+  /** Missing until someone puts a label on it. */
+  @unique @indexed @searchable identifier?: string;
+  /** Only for a thing that is neither a piece of an article nor an object of another module. */
+  @searchable name?: string;
   @indexed state!: Enum<"available" | "lent" | "gone">;
   condition?: string;
   @indexed acquiredOn?: LocalDate;
-  /** What it cost; for depreciation, which belongs to accounting. */
+  /** What it cost. What it is worth today is told by accounting. */
   cost?: Money;
   @indexed goneOn?: LocalDate;
   goneReason?: string;
-  item!: Ref<Item, "units">;
-  location?: Ref<Location, "units">;
+  item?: Ref<Item, "things">;
+  location?: Ref<Location, "things">;
 }
 
-/** Something handed out to a person: one unit, or a quantity that is to come back. */
+/** May be lent: at an article, which holds for its variants as well, or at a thing without one. */
+@ns("stock") @requires(Article, Thing) @defaultView({ icon: "lendable.svg", views: ["stock:lendables"] }) @iconWeight(3)
+export class Lendable {}
+
+/** Was lent before, so it is no longer new. It is sold only after someone released it. */
+@ns("stock") @requires(Thing) @defaultView({ icon: "used.svg", views: ["stock:used"] }) @iconWeight(3)
+export class Used {
+  /** The day it was first lent. */
+  @indexed since!: LocalDate;
+  /** Whether it may be sold as used; ends when it is lent again. */
+  @indexed released!: boolean;
+  releasedOn?: LocalDate;
+  /** Id of the account that released it. */
+  releasedBy?: string;
+  releaseReason?: string;
+}
+
+/** Something handed out to a person: one thing, or a quantity that is to come back. */
 @ns("stock") @defaultView({ icon: "loan.svg", views: ["stock:loans"] }) @iconWeight(40)
 export class Loan {
   quantity!: Decimal<18, 3>;
@@ -95,8 +122,10 @@ export class Loan {
   @indexed closedOn?: LocalDate;
   /** Optional, so that a closed loan can outlive the person. */
   person?: Ref<Person, "stockLoans">;
-  item!: Ref<Item, "loans">;
-  unit?: Ref<Unit, "loans">;
+  item?: Ref<Item, "loans">;
+  thing?: Ref<Thing, "loans">;
+  /** Where it was taken from. */
+  from?: Ref<Location, "loans">;
 }
 
 /** Goods sold that are still to be handed out, for an object such as an invoice. */
@@ -127,15 +156,21 @@ export class Count {
   location!: Ref<Location, "counts">;
 }
 
-/** One counted article. The difference is taken against the stock at the moment of counting. */
+/**
+ * One counted article, or one thing that is there or not. The difference is taken against the stock
+ * at the moment of counting.
+ */
 @ns("stock") @defaultView({ icon: "count.svg" }) @iconWeight(10)
 export class CountLine {
   @partOf count!: Ref<Count, "lines">;
-  item!: Ref<Item, "countLines">;
+  item?: Ref<Item, "countLines">;
+  thing?: Ref<Thing, "countLines">;
   /** What the stock said when the line was counted. */
   expected?: Decimal<18, 3>;
   counted?: Decimal<18, 3>;
-  /** The corrections of the level when the line was counted. */
+  /** Whether the thing is there. */
+  present?: boolean;
+  /** The corrections of the level, or the movements of the thing, when the line was counted. */
   corrections?: Int;
   difference?: Decimal<18, 3>;
 }

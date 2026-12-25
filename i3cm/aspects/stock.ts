@@ -31,15 +31,33 @@ export const items = aspect("items", {
   },
 });
 
-/** Pieces with an identifier. */
-export const units = aspect("units", {
-  entry: { type: "stock:Unit", groupBy: ["state"] },
+/** The inventory: single things, by where they stand. */
+export const things = aspect("things", {
+  entry: { type: "stock:Thing", groupBy: ["state"] },
   nodes: {
-    "stock:Unit": {
-      attributes: { identifier: "identifier", state: "state", condition: "condition", acquiredOn: "acquiredOn", goneOn: "goneOn" },
+    "stock:Thing": {
+      attributes: { identifier: "identifier", name: "name", state: "state", condition: "condition", acquiredOn: "acquiredOn", goneOn: "goneOn" },
       tabs: { location: { path: "location" }, movements: { path: "movements", columns: { day: "day", kind: "kind" } } },
     },
   },
+});
+
+/** Things nobody has said a place for: a list to be worked off. */
+export const withoutPlace = aspect("withoutPlace", {
+  entry: { type: "stock:Thing", where: "@withoutPlace" },
+  nodes: { "stock:Thing": { attributes: { identifier: "identifier", name: "name", acquiredOn: "acquiredOn" } } },
+});
+
+/** Things that were lent before, and whether they may be sold. */
+export const used = aspect("used", {
+  entry: { type: "stock:Used", groupBy: ["released"] },
+  nodes: { "stock:Used": { attributes: { since: "since", released: "released", releasedOn: "releasedOn", releaseReason: "releaseReason" } } },
+});
+
+/** Articles and things that may be lent. */
+export const lendables = aspect("lendables", {
+  entry: { type: "stock:Lendable" },
+  nodes: { "stock:Lendable": { attributes: {} } },
 });
 
 /** What is handed out and still outstanding, by the day it is due. */
@@ -48,7 +66,7 @@ export const loans = aspect("loans", {
   nodes: {
     "stock:Loan": {
       attributes: { quantity: "quantity", returned: "returned", lost: "lost", lentOn: "lentOn", dueOn: "dueOn" },
-      tabs: { person: { path: "person" }, unit: { path: "unit" } },
+      tabs: { person: { path: "person" }, thing: { path: "thing" } },
     },
   },
 });
@@ -70,7 +88,7 @@ export const movements = aspect("movements", {
   nodes: {
     "stock:Movement": {
       attributes: { day: "day", kind: "kind", quantity: "quantity", value: "value", expensed: "expensed", reason: "reason" },
-      tabs: { from: { path: "from" }, to: { path: "to" }, unit: { path: "unit" } },
+      tabs: { from: { path: "from" }, to: { path: "to" }, thing: { path: "thing" } },
     },
   },
 });

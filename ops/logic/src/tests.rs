@@ -15,17 +15,19 @@ const OPPOSITE: &[(&str, &str)] = &[
     ("stock:Movement.item", "movements"),
     ("stock:Movement.from", "outgoing"),
     ("stock:Movement.to", "incoming"),
-    ("stock:Movement.unit", "movements"),
-    ("stock:Unit.item", "units"),
-    ("stock:Unit.location", "units"),
+    ("stock:Movement.thing", "movements"),
+    ("stock:Thing.item", "things"),
+    ("stock:Thing.location", "things"),
     ("stock:Loan.person", "stockLoans"),
     ("stock:Loan.item", "loans"),
-    ("stock:Loan.unit", "loans"),
+    ("stock:Loan.thing", "loans"),
+    ("stock:Loan.from", "loans"),
     ("stock:HandOverLine.handOver", "lines"),
     ("stock:HandOverLine.item", "handOverLines"),
     ("stock:Count.location", "counts"),
     ("stock:CountLine.count", "lines"),
     ("stock:CountLine.item", "countLines"),
+    ("stock:CountLine.thing", "countLines"),
     ("catalog:SetItem.set", "setItems"),
     ("catalog:SetItem.article", "inSets"),
     ("catalog:Article.variantOf", "variants"),
@@ -236,6 +238,9 @@ impl Host for Me<'_> {
             "levels" => has(ITEM) || has(LOCATION),
             "counts" => has(LOCATION),
             "lines" => has(COUNT) || has(HAND_OVER),
+            "things" => has(ITEM) || has(LOCATION),
+            "loans" => has(ITEM) || has(LOCATION) || has(THING),
+            "movements" | "countLines" => has(ITEM) || has(THING),
             _ => true,
         };
         if !fits {
@@ -256,7 +261,12 @@ impl Host for Me<'_> {
             .collect())
     }
     fn order(&self, ops: &Value) -> Result<Value, String> {
-        assert!(self.1, "a write that is not the module's: {ops}");
+        if !self.1 {
+            // the one write of a caller: an entry of the inventory, which the hook lets through
+            let op = &ops[0];
+            assert_eq!((&op["op"], &op["type"]), (&json!("attach"), &json!(THING)), "{ops}");
+            super::run(self, "guardWrites", &attach(&op["id"], &op["values"]))?;
+        }
         let mut created = json!({});
         let id = |v: &Value| -> String {
             let s = v.as_str().unwrap();
@@ -310,11 +320,12 @@ impl Host for Me<'_> {
                     let target = id(&op["id"]);
                     for (t, v) in op["types"].as_object().unwrap() {
                         self.known(t, v, "write");
-                        if t == ITEM || t == LEVEL {
+                        if [ITEM, LEVEL, THING, USED].contains(&t.as_str()) {
                             let item = if t == ITEM {
                                 target.clone()
                             } else {
-                                self.0.at(&target, "item")[0].clone()
+                                let items = self.0.at(&target, "item");
+                                items.first().unwrap_or(&target).clone()
                             };
                             assert!(
                                 self.0.held.borrow().contains(&item),
@@ -336,6 +347,21 @@ impl Host for Me<'_> {
                     let t = op["type"].as_str().unwrap();
                     self.known(t, &op["values"], "create");
                     self.0.add(&id(&op["id"]), t, op["values"].clone());
+                }
+                "detach" => {
+                    let t = op["type"].as_str().unwrap();
+                    assert!(system_may("delete", t));
+                    let mut o = self.0.objects.borrow_mut();
+                    o.get_mut(&id(&op["id"])).unwrap().remove(t).unwrap();
+                }
+                "delete" => {
+                    let gone = self.0.objects.borrow_mut().remove(&id(&op["id"])).unwrap();
+                    assert!(gone.keys().all(|t| system_may("delete", t)));
+                    let gone = id(&op["id"]);
+                    self.0
+                        .links
+                        .borrow_mut()
+                        .retain(|(_, f, t)| *f != gone && *t != gone);
                 }
                 "link" => {
                     let to = id(&op["to"]);
@@ -405,11 +431,16 @@ impl Host for Me<'_> {
     }
 }
 
+/// What the hook is told when an entry of the inventory is attached.
+fn attach(id: &Value, values: &Value) -> Value {
+    json!({ "phase": "before", "on": "create", "type": THING, "id": id, "op": { "op": "attach", "id": id, "types": { THING: values } } })
+}
+
 /// A club with an office and an equipment room, shirts kept with value, paper by quantity, keys by
 /// identifier, and a caller who may do everything.
 fn club() -> Kernel {
     let k = Kernel::default();
-    *k.gates.borrow_mut() = vec![MOVEMENT, LOAN, SETTINGS];
+    *k.gates.borrow_mut() = vec![MOVEMENT, LOAN, SETTINGS, THING];
     for a in ["shirt", "paper", "key", "mug", "set", "talk"] {
         k.add(
             a,
@@ -441,6 +472,10 @@ fn club() -> Kernel {
         json!({ "article": "key", "tracking": "quantity", "serialized": true }),
     )
     .unwrap();
+    for a in ["shirt", "paper", "key"] {
+        k.run("setLendable", json!({ "article": a, "lendable": true }))
+            .unwrap();
+    }
     k
 }
 
@@ -706,20 +741,20 @@ fn a_set_leaves_by_its_parts_or_not_at_all() {
 }
 
 #[test]
-fn units_are_lent_once_taken_back_and_retired() {
+fn pieces_are_lent_once_taken_back_and_retired() {
     let k = club();
     let r = k.run("receive", json!({ "article": "key", "location": "office", "quantity": "2", "serials": ["7", "8"] })).unwrap();
-    let unit = r["units"][0].as_str().unwrap().to_string();
-    let lend = json!({ "article": "key", "location": "office", "person": "yilmaz", "unit": unit, "dueOn": "2027-06-30" });
+    let thing = r["things"][0].as_str().unwrap().to_string();
+    let lend = json!({ "article": "key", "location": "office", "person": "yilmaz", "thing": thing, "dueOn": "2027-06-30" });
     let loan = k.run("lend", lend.clone()).unwrap()["loan"].clone();
     assert_eq!(
         k.run("lend", lend).unwrap_err()["error_id"],
-        "stock.unit_not_there"
+        "stock.thing_not_there"
     );
     assert_eq!(
-        k.run("retire", json!({ "unit": unit, "reason": "broken" }))
+        k.run("retire", json!({ "thing": thing, "reason": "broken" }))
             .unwrap_err()["error_id"],
-        "stock.unit_not_there"
+        "stock.thing_not_there"
     );
     k.sound();
     k.run(
@@ -728,13 +763,13 @@ fn units_are_lent_once_taken_back_and_retired() {
     )
     .unwrap();
     assert_eq!(
-        (k.attr(&unit, UNIT, "state"), k.at(&unit, "location")),
+        (k.attr(&thing, THING, "state"), k.at(&thing, "location")),
         (json!("available"), vec!["shed".to_string()])
     );
-    k.run("retire", json!({ "unit": unit, "reason": "broken" }))
+    k.run("retire", json!({ "thing": thing, "reason": "broken" }))
         .unwrap();
     assert_eq!(
-        (k.attr(&unit, UNIT, "state"), k.total("key").0),
+        (k.attr(&thing, THING, "state"), k.total("key").0),
         (json!("gone"), json!("1.000"))
     );
     k.sound();
@@ -872,6 +907,13 @@ fn each_operation_asks_for_its_profile() {
         ("takeBack", "keeper"),
         ("writeOff", "keeper"),
         ("retire", "keeper"),
+        ("removeThing", "keeper"),
+        ("describeThing", "keeper"),
+        ("moveThing", "keeper"),
+        ("recoverThing", "keeper"),
+        ("setLendable", "keeper"),
+        ("releaseForSale", "keeper"),
+        ("countThing", "keeper"),
         ("startCount", "keeper"),
         ("countLine", "keeper"),
         ("bookCount", "keeper"),
@@ -966,14 +1008,14 @@ fn a_key_belongs_to_one_kind_of_booking() {
 fn a_piece_is_received_and_comes_back_as_a_whole() {
     let k = club();
     let r = k.run("receive", json!({ "article": "key", "location": "office", "quantity": "2", "serials": ["7", "8"], "key": "gr-7" })).unwrap();
-    for unit in r["units"].as_array().unwrap() {
-        assert_eq!(k.at(unit.as_str().unwrap(), "movements").len(), 1);
+    for thing in r["things"].as_array().unwrap() {
+        assert_eq!(k.at(thing.as_str().unwrap(), "movements").len(), 1);
     }
-    let unit = r["units"][0].clone();
+    let thing = r["things"][0].clone();
     let loan = k
         .run(
             "lend",
-            json!({ "article": "key", "location": "office", "person": "yilmaz", "unit": unit }),
+            json!({ "article": "key", "location": "office", "person": "yilmaz", "thing": thing }),
         )
         .unwrap()["loan"]
         .clone();
@@ -1185,4 +1227,298 @@ fn a_person_with_something_of_ours_is_not_deleted() {
     k.run("takeBack", json!({ "loan": loan, "location": "office" }))
         .unwrap();
     assert!(delete().is_ok());
+}
+
+/// A new thing with a name of its own, at the shed.
+fn desk(k: &Kernel) -> String {
+    let p = json!({ "name": "Old desk", "location": "shed" });
+    k.run("addThing", p).unwrap()["thing"]
+        .as_str()
+        .unwrap()
+        .to_string()
+}
+
+/// Two keys with identifiers at the office.
+fn keys(k: &Kernel) -> Vec<String> {
+    let p = json!({ "article": "key", "location": "office", "quantity": "2", "serials": ["7", "8"] });
+    let r = k.run("receive", p).unwrap();
+    let things = r["things"].as_array().unwrap();
+    things.iter().map(|t| t.as_str().unwrap().into()).collect()
+}
+
+fn count(k: &Kernel, location: &str) -> String {
+    let r = k.run("startCount", json!({ "location": location }));
+    r.unwrap()["count"].as_str().unwrap().to_string()
+}
+
+fn line(k: &Kernel, count: &str, thing: &str) -> String {
+    let lines = k.at(count, "lines").into_iter();
+    lines.into_iter().find(|l| k.at(l, "thing") == [thing]).unwrap()
+}
+
+#[test]
+fn a_thing_without_an_article_is_lent_moved_and_retired() {
+    let k = club();
+    let d = desk(&k);
+    let lend = json!({ "thing": d, "person": "yilmaz" });
+    assert_eq!(
+        k.run("lend", lend.clone()).unwrap_err()["error_id"],
+        "stock.not_lendable"
+    );
+    k.run("setLendable", json!({ "thing": d, "lendable": true }))
+        .unwrap();
+    let loan = k.run("lend", lend.clone()).unwrap()["loan"].clone();
+    assert_eq!(k.at(loan.as_str().unwrap(), "from"), ["shed"]);
+    assert_eq!(k.attr(&d, THING, "state"), "lent");
+    assert_eq!(k.attr(&d, USED, "since"), "2027-01-15");
+    for (op, p) in [
+        ("lend", lend),
+        ("retire", json!({ "thing": d, "reason": "r" })),
+        ("moveThing", json!({ "thing": d, "location": "office" })),
+    ] {
+        assert_eq!(
+            k.run(op, p).unwrap_err()["error_id"],
+            "stock.thing_not_there",
+            "{op}"
+        );
+    }
+    k.run("takeBack", json!({ "loan": loan, "location": "office" }))
+        .unwrap();
+    k.run("moveThing", json!({ "thing": d, "location": "shed" }))
+        .unwrap();
+    assert_eq!(k.at(&d, "location"), ["shed"]);
+    k.run("retire", json!({ "thing": d, "reason": "broken" }))
+        .unwrap();
+    assert_eq!(k.attr(&d, THING, "state"), "gone");
+    assert!(k.at(&d, "location").is_empty());
+    // lend, back, transfer, issue
+    assert_eq!(k.at(&d, "movements").len(), 4);
+    k.sound();
+}
+
+#[test]
+fn an_object_of_another_module_enters_the_inventory_and_leaves_it() {
+    let k = club();
+    k.add("bus", "fleet:Vehicle", json!({ "plate": "B-X 1" }));
+    let p = json!({ "object": "bus", "identifier": "V-1", "cost": eur("9000") });
+    k.run("addThing", p.clone()).unwrap();
+    assert!(k.at("bus", "location").is_empty());
+    assert_eq!(
+        k.run("addThing", p).unwrap_err()["error_id"],
+        "stock.already_added"
+    );
+    let e = k.run("describeThing", json!({ "thing": "bus", "name": "Bus" }));
+    assert_eq!(e.unwrap_err()["params"]["parameter"], "name");
+    k.run("describeThing", json!({ "thing": "bus", "condition": "new" }))
+        .unwrap();
+    k.run("setLendable", json!({ "thing": "bus", "lendable": true }))
+        .unwrap();
+    let r = k.run("removeThing", json!({ "thing": "bus" })).unwrap();
+    assert_eq!(r["deleted"], false);
+    assert_eq!(k.objects.borrow()["bus"].len(), 1);
+    // with a history it stays
+    k.run("addThing", json!({ "object": "bus", "location": "shed" }))
+        .unwrap();
+    k.run("moveThing", json!({ "thing": "bus", "location": "office" }))
+        .unwrap();
+    assert_eq!(
+        k.run("removeThing", json!({ "thing": "bus" })).unwrap_err()["error_id"],
+        "stock.thing_has_history"
+    );
+    // a thing of its own is deleted with its entry
+    let d = desk(&k);
+    let r = k.run("removeThing", json!({ "thing": d })).unwrap();
+    assert_eq!(r["deleted"], true);
+    assert!(!k.objects.borrow().contains_key(&d));
+}
+
+#[test]
+fn a_caller_attaches_nothing_but_a_plain_entry() {
+    let k = club();
+    k.add("bus", "fleet:Vehicle", json!({}));
+    let ask = |id: &str, v: Value| super::run(&Me(&k, false), "guardWrites", &attach(&json!(id), &v));
+    assert!(ask("bus", json!({ "state": "available" })).is_ok());
+    for (id, v) in [
+        ("bus", json!({ "state": "gone" })),
+        ("bus", json!({ "state": "available", "name": "Bus" })),
+        ("shirt", json!({ "state": "available" })),
+        ("office", json!({ "state": "available" })),
+        ("yilmaz", json!({ "state": "available" })),
+    ] {
+        assert!(ask(id, v).unwrap_err().contains("stock.not_a_thing"), "{id}");
+    }
+    // a new object is not made by hand
+    let mut p = attach(&json!("x"), &json!({ "state": "available" }));
+    p["op"]["op"] = json!("create");
+    let e = super::run(&Me(&k, false), "guardWrites", &p).unwrap_err();
+    assert!(e.contains("stock.written_by_module"));
+    // who may not take things in is told so
+    *k.gates.borrow_mut() = vec![MOVEMENT];
+    for p in [json!({ "object": "bus" }), json!({ "name": "Desk" })] {
+        assert_eq!(
+            k.run("addThing", p).unwrap_err()["error_id"],
+            "stock.not_allowed"
+        );
+    }
+}
+
+#[test]
+fn what_was_lent_is_sold_only_after_a_release() {
+    let k = club();
+    k.add("invoice", ARTICLE, json!({ "name": "stands for one" }));
+    k.add("key", PRODUCT, json!({}));
+    let keys = keys(&k);
+    let sell = |key: &str| {
+        let p = json!({ "concerns": "invoice", "key": key, "lines": [{ "article": "key", "quantity": "1" }] });
+        k.run("handOver", p).unwrap()
+    };
+    assert_eq!(sell("a")["onlyUsed"], json!([]));
+    let lend = |t: &str| {
+        let loan = k.run("lend", json!({ "thing": t, "person": "yilmaz" }));
+        let p = json!({ "loan": loan.unwrap()["loan"], "location": "office" });
+        k.run("takeBack", p).unwrap();
+    };
+    lend(&keys[0]);
+    assert_eq!(sell("b")["onlyUsed"], json!([]));
+    lend(&keys[1]);
+    assert_eq!(sell("c")["onlyUsed"], json!(["key"]));
+    let line = k.all(HAND_OVER_LINE)[0].clone();
+    let out = json!({ "line": line, "location": "office", "things": [keys[0]] });
+    assert_eq!(
+        k.run("handOut", out.clone()).unwrap_err()["error_id"],
+        "stock.was_lent"
+    );
+    let free = json!({ "thing": keys[0], "reason": "sold as used" });
+    k.run("releaseForSale", free.clone()).unwrap();
+    assert_eq!(k.attr(&keys[0], USED, "releasedBy"), "caller");
+    // lent again, the release has ended, but it stays on record
+    lend(&keys[0]);
+    assert_eq!(k.attr(&keys[0], USED, "releaseReason"), "sold as used");
+    assert_eq!(
+        k.run("handOut", out.clone()).unwrap_err()["error_id"],
+        "stock.was_lent"
+    );
+    k.run("releaseForSale", free).unwrap();
+    k.run("handOut", out).unwrap();
+    assert_eq!(k.attr(&keys[0], THING, "state"), "gone");
+    k.sound();
+}
+
+#[test]
+fn only_what_is_lendable_is_lent() {
+    let k = club();
+    shirts(&k, "10", "8");
+    let lend =
+        json!({ "article": "shirt", "location": "office", "person": "yilmaz", "quantity": "1" });
+    // sold as well: nobody could tell later which shirt is no longer new
+    k.add("shirt", PRODUCT, json!({}));
+    assert_eq!(
+        k.run("lend", lend.clone()).unwrap_err()["error_id"],
+        "stock.needs_identifiers"
+    );
+    k.objects.borrow_mut().get_mut("shirt").unwrap().remove(PRODUCT);
+    k.run("setLendable", json!({ "article": "shirt", "lendable": false }))
+        .unwrap();
+    assert_eq!(
+        k.run("lend", lend.clone()).unwrap_err()["error_id"],
+        "stock.not_lendable"
+    );
+    // marked at the base article, it holds for the variants
+    k.link("catalog:Article.variantOf", "shirt", "mug");
+    k.run("setLendable", json!({ "article": "mug", "lendable": true }))
+        .unwrap();
+    k.run("lend", lend).unwrap();
+    // a piece is marked at its article
+    let e = k.run("setLendable", json!({ "thing": keys(&k)[0], "lendable": true }));
+    assert_eq!(e.unwrap_err()["params"]["parameter"], "thing");
+    k.sound();
+}
+
+#[test]
+fn what_was_lost_is_there_again() {
+    let k = club();
+    let keys = keys(&k);
+    let loan = k
+        .run("lend", json!({ "thing": keys[0], "person": "yilmaz" }))
+        .unwrap()["loan"]
+        .clone();
+    let again = json!({ "thing": keys[0], "location": "shed", "reason": "in the car" });
+    assert_eq!(
+        k.run("recoverThing", again.clone()).unwrap_err()["error_id"],
+        "stock.not_gone"
+    );
+    k.run("writeOff", json!({ "loan": loan, "reason": "lost" }))
+        .unwrap();
+    assert_eq!(k.total("key").0, "1.000");
+    k.run("recoverThing", again).unwrap();
+    assert_eq!(
+        (k.total("key").0, k.level("key", "shed")),
+        (json!("2.000"), json!("1.000"))
+    );
+    assert_eq!(k.attr(&keys[0], THING, "goneReason"), Value::Null);
+    k.sound();
+}
+
+#[test]
+fn a_count_finds_things_missing_and_things_from_elsewhere() {
+    let k = club();
+    let keys = keys(&k);
+    let d = desk(&k);
+    let c = count(&k, "office");
+    let tick = |t: &str, present: bool| {
+        let p = json!({ "line": line(&k, &c, t), "present": present });
+        k.run("countLine", p).unwrap();
+    };
+    tick(&keys[0], false);
+    tick(&keys[1], true);
+    // the desk from the shed stands here
+    let p = json!({ "count": c, "thing": d });
+    let first = k.run("countThing", p.clone()).unwrap();
+    assert_eq!(k.run("countThing", p).unwrap()["line"], first["line"]);
+    let r = k.run("bookCount", json!({ "count": c })).unwrap();
+    assert_eq!((&r["corrected"], &r["notCounted"]), (&json!(2), &json!(0)));
+    assert_eq!(k.attr(&keys[0], THING, "state"), "gone");
+    assert_eq!(k.at(&d, "location"), ["office"]);
+    assert_eq!(k.total("key").0, "1.000");
+    k.sound();
+    // what was thought to be gone comes back with the next count
+    let c = count(&k, "shed");
+    k.run("countThing", json!({ "count": c, "thing": keys[0] }))
+        .unwrap();
+    k.run("bookCount", json!({ "count": c })).unwrap();
+    assert_eq!(k.level("key", "shed"), "1.000");
+    k.sound();
+}
+
+#[test]
+fn a_thing_booked_after_counting_stays_where_it_went() {
+    let k = club();
+    let keys = keys(&k);
+    let c = count(&k, "office");
+    for t in &keys {
+        let p = json!({ "line": line(&k, &c, t), "present": false });
+        k.run("countLine", p).unwrap();
+    }
+    k.run("moveThing", json!({ "thing": keys[0], "location": "shed" }))
+        .unwrap();
+    k.run("lend", json!({ "thing": keys[1], "person": "yilmaz" }))
+        .unwrap();
+    let e = k.run("countThing", json!({ "count": c, "thing": keys[1] }));
+    assert_eq!(e.unwrap_err()["error_id"], "stock.thing_not_there");
+    let r = k.run("bookCount", json!({ "count": c })).unwrap();
+    assert_eq!(r["corrected"], 0);
+    assert_eq!(k.attr(&keys[1], THING, "state"), "lent");
+    k.sound();
+}
+
+#[test]
+fn an_article_belongs_to_a_group() {
+    let k = club();
+    let track = |g: &str| {
+        let p = json!({ "article": "shirt", "tracking": "value", "group": g });
+        k.run("track", p).unwrap();
+        k.attr("shirt", ITEM, "group")
+    };
+    assert_eq!(track("goods for sale"), "goods for sale");
+    assert_eq!(track(""), Value::Null);
 }

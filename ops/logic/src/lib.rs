@@ -13,6 +13,7 @@ pub mod handover;
 pub mod loans;
 pub mod moves;
 pub mod num;
+pub mod things;
 
 use serde_json::{Map, Value, json};
 
@@ -24,7 +25,9 @@ pub const ITEM: &str = "stock:Item";
 pub const LOCATION: &str = "stock:Location";
 pub const LEVEL: &str = "stock:Level";
 pub const MOVEMENT: &str = "stock:Movement";
-pub const UNIT: &str = "stock:Unit";
+pub const THING: &str = "stock:Thing";
+pub const LENDABLE: &str = "stock:Lendable";
+pub const USED: &str = "stock:Used";
 pub const LOAN: &str = "stock:Loan";
 pub const HAND_OVER: &str = "stock:HandOver";
 pub const HAND_OVER_LINE: &str = "stock:HandOverLine";
@@ -64,7 +67,14 @@ pub fn run(host: &dyn Host, op: &str, p: &Value) -> Result<Value, String> {
         "returnToSupplier" => moves::return_to_supplier(host, p),
         "adjustCost" => moves::adjust_cost(host, p),
         "setMinimum" => moves::set_minimum(host, p),
-        "retire" => moves::retire(host, p),
+        "retire" => things::retire(host, p),
+        "addThing" => things::add(host, p),
+        "removeThing" => things::remove(host, p),
+        "describeThing" => things::describe(host, p),
+        "moveThing" => things::relocate(host, p),
+        "recoverThing" => things::recover(host, p),
+        "setLendable" => things::set_lendable(host, p),
+        "releaseForSale" => things::release(host, p),
         "lend" => loans::lend(host, p),
         "takeBack" => loans::take_back(host, p),
         "writeOff" => loans::write_off(host, p),
@@ -73,6 +83,7 @@ pub fn run(host: &dyn Host, op: &str, p: &Value) -> Result<Value, String> {
         "cancelHandOver" => handover::cancel(host, p),
         "startCount" => counts::start(host, p),
         "countLine" => counts::count_line(host, p),
+        "countThing" => counts::count_thing(host, p),
         "bookCount" => counts::book(host, p),
         "guardWrites" => guard_writes(host, p),
         "guardPerson" => loans::guard_person(host, p),
@@ -216,8 +227,14 @@ pub(crate) fn require(host: &dyn Host, gate: Gate) -> Result<(), String> {
 /// Hook `before` on writing the module's types: only the module's account does. The hook runs in the
 /// identity that writes.
 fn guard_writes(host: &dyn Host, p: &Value) -> Result<Value, String> {
-    if host.me() == host.system()?.me() {
+    let sys = host.system()?;
+    if host.me() == sys.me() {
         return Ok(json!({}));
+    }
+    // the module cannot read an object of another module, so whoever takes it into the inventory
+    // attaches the entry; the kernel has checked the right to do so
+    if p["type"] == THING && p["on"] == "create" && p["op"]["op"] == "attach" {
+        return things::guard_attach(sys.as_ref(), p);
     }
     // the hook also runs when another type of the same object is written: the article of a stock item
     // belongs to the catalogue
@@ -230,7 +247,7 @@ fn guard_writes(host: &dyn Host, p: &Value) -> Result<Value, String> {
     Err(error(
         "stock.written_by_module",
         409,
-        "quantities, movements, units, loans and counts are written only by the stock module",
+        "quantities, movements, things, loans and counts are written only by the stock module",
         "Use the operations of the stock module.",
         json!({ "type": p["type"], "on": p["on"] }),
     ))

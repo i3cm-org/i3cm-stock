@@ -3,56 +3,74 @@
 
 use serde_json::{Value, json};
 
-use crate::book::{About, Book, check_location, free_unit};
+use crate::book::{About, Book, check_location};
+use crate::things::{self, Piece, check_lendable, mark_used, not_there, place, unplace};
 use crate::{
-    Gate, Host, LOAN, PERSON, UNIT, bad, date, error, first_end, needed, num, part, quantity,
+    Gate, Host, LOAN, PERSON, THING, bad, date, error, first_end, needed, num, part, quantity,
     require, room, text,
 };
 
-/// `lend` {article, location, person, quantity?, unit?, dueOn?, day?}: one unit, or a quantity.
+/// `lend` {person, thing or article + location + quantity, dueOn?, day?}: one thing, wherever it is, or
+/// a quantity of an article. Only what is marked as lendable.
 pub fn lend(host: &dyn Host, p: &Value) -> Result<Value, String> {
     require(host, Gate::Keeper)?;
-    let (article, location, person) = (
-        needed(p, "article")?,
-        needed(p, "location")?,
-        needed(p, "person")?,
-    );
+    let person = needed(p, "person")?;
     if part(&host.get(person)?, PERSON).is_none() {
         return Err(bad("person", "Pass the id of a base:Person."));
     }
-    let unit = text(p, "unit");
-    let q = if unit.is_some() && p["quantity"].is_null() {
-        1000
-    } else {
-        quantity(p, "quantity")?
-    };
     let due = date(p, "dueOn")?;
     let sys = host.system()?;
     let sys = sys.as_ref();
-    let mut book = Book::open(sys, p, &[article.to_string()])?;
-    check_location(sys, location, false)?;
-    if book.item(article).serialized != unit.is_some() || (unit.is_some() && q != 1000) {
-        return Err(bad(
-            "unit",
-            "Name one unit for an article kept by identifiers, and none for any other.",
-        ));
-    }
+    let (mut book, item, thing, from, q) = match text(p, "thing") {
+        Some(id) => {
+            let (book, thing) = things::open(sys, p, id)?;
+            let elsewhere = |given: Option<&str>, is: &Option<String>| {
+                given.is_some_and(|g| is.as_deref() != Some(g))
+            };
+            if thing.state != "available" || elsewhere(text(p, "location"), &thing.location) {
+                return Err(not_there(&thing, text(p, "location")));
+            }
+            if elsewhere(text(p, "article"), &thing.item) {
+                return Err(bad("article", "The thing is no piece of this article."));
+            }
+            if !p["quantity"].is_null() && quantity(p, "quantity")? != 1000 {
+                return Err(bad("quantity", "A thing is lent as a whole."));
+            }
+            let (item, from) = (thing.item.clone(), thing.location.clone());
+            (book, item, Some(thing), from, 1000)
+        }
+        None => {
+            let (article, location) = (needed(p, "article")?, needed(p, "location")?);
+            let q = quantity(p, "quantity")?;
+            let mut book = Book::open(sys, p, &[article.to_string()])?;
+            check_location(sys, location, false)?;
+            if book.item(article).serialized {
+                return Err(bad(
+                    "thing",
+                    "The article is kept with identifiers: name one thing.",
+                ));
+            }
+            (book, Some(article.into()), None, Some(location.into()), q)
+        }
+    };
+    check_lendable(sys, item.as_deref(), thing.as_ref())?;
     if due.as_ref().is_some_and(|d| *d < book.day) {
         return Err(bad("dueOn", "It lies before the day of the loan."));
     }
-    if let Some(u) = unit {
-        free_unit(sys, u, article, location)?;
-        book.push(json!({ "op": "update", "id": u, "types": { UNIT: { "state": "lent" } } }));
-        book.push(json!({ "op": "unlink", "id": u, "end": "location" }));
+    if let Some(t) = &thing {
+        leave(&mut book, t);
     }
-    book.take(article, location, q)?;
+    if let (Some(item), Some(from)) = (&item, &from) {
+        book.take(item, from, q)?;
+    }
+    let id = thing.as_ref().map(|t| t.id.as_str());
     book.movement(
         "lend",
-        article,
+        item.as_deref(),
         q,
         About {
-            from: Some(location),
-            unit,
+            from: from.as_deref(),
+            thing: id,
             ..About::default()
         },
     );
@@ -64,8 +82,9 @@ pub fn lend(host: &dyn Host, p: &Value) -> Result<Value, String> {
     book.push(json!({ "op": "create", "ref": r, "room": room(sys, "stock/loans")?, "types": { LOAN: v } }));
     for (end, target) in [
         ("person", Some(person)),
-        ("item", Some(article)),
-        ("unit", unit),
+        ("item", item.as_deref()),
+        ("thing", id),
+        ("from", from.as_deref()),
     ] {
         if let Some(t) = target {
             book.push(
@@ -77,39 +96,51 @@ pub fn lend(host: &dyn Host, p: &Value) -> Result<Value, String> {
     Ok(json!({ "loan": done[r.as_str()] }))
 }
 
+/// The thing goes to a person; from now on it is no longer new.
+fn leave(book: &mut Book, thing: &Piece) {
+    book.push(json!({ "op": "update", "id": thing.id, "types": { THING: { "state": "lent" } } }));
+    if thing.location.is_some() {
+        unplace(book, &thing.id);
+    }
+    mark_used(book, thing);
+}
+
 struct Open {
-    unit: Option<String>,
+    /// None for a thing that belongs to no article.
+    item: Option<String>,
+    thing: Option<String>,
     returned: i128,
     lost: i128,
     outstanding: i128,
 }
 
-fn read(sys: &dyn Host, loan: &str) -> Result<(String, Open), String> {
+fn read(sys: &dyn Host, loan: &str) -> Result<Open, String> {
     let view = sys.get(loan)?;
-    let (Some(l), Some(item)) = (part(&view, LOAN), first_end(&view, "item")) else {
+    let Some(l) = part(&view, LOAN) else {
         return Err(bad("loan", "Pass the id of a stock:Loan."));
     };
     let n = |k: &str| l.get(k).and_then(|v| num::parse(v, 3)).unwrap_or(0);
     let (returned, lost) = (n("returned"), n("lost"));
-    let open = Open {
-        unit: first_end(&view, "unit"),
+    Ok(Open {
+        item: first_end(&view, "item"),
+        thing: first_end(&view, "thing"),
         returned,
         lost,
         outstanding: n("quantity") - returned - lost,
-    };
-    Ok((item, open))
+    })
 }
 
-/// Opens the booking of a loan's article, then reads the loan again: another booking may have
-/// changed it before the article was held.
-fn open<'a>(
-    sys: &'a dyn Host,
-    p: &Value,
-    loan: &str,
-) -> Result<(Book<'a>, String, Open, i128), String> {
-    let (item, _) = read(sys, loan)?;
-    let book = Book::open(sys, p, std::slice::from_ref(&item))?;
-    let (_, o) = read(sys, loan)?;
+/// Opens the booking of what was lent, then reads the loan again: another booking may have changed it
+/// before the article or the thing was held.
+fn open<'a>(sys: &'a dyn Host, p: &Value, loan: &str) -> Result<(Book<'a>, Open, i128), String> {
+    let o = read(sys, loan)?;
+    let own = if o.item.is_none() {
+        o.thing.as_slice()
+    } else {
+        &[]
+    };
+    let book = Book::open_with(sys, p, o.item.as_slice(), own)?;
+    let o = read(sys, loan)?;
     let q = if p["quantity"].is_null() {
         o.outstanding
     } else {
@@ -124,13 +155,13 @@ fn open<'a>(
             json!({ "loan": loan, "outstanding": num::text(o.outstanding, 3) }),
         ));
     }
-    if o.unit.is_some() && q != o.outstanding {
+    if o.thing.is_some() && q != o.outstanding {
         return Err(bad(
             "quantity",
             "A single piece comes back or is lost as a whole.",
         ));
     }
-    Ok((book, item, o, q))
+    Ok((book, o, q))
 }
 
 fn settle(book: &mut Book, loan: &str, o: &Open, returned: i128, lost: i128) {
@@ -149,24 +180,26 @@ pub fn take_back(host: &dyn Host, p: &Value) -> Result<Value, String> {
     let (loan, location) = (needed(p, "loan")?, needed(p, "location")?);
     let sys = host.system()?;
     let sys = sys.as_ref();
-    let (mut book, item, o, q) = open(sys, p, loan)?;
+    let (mut book, o, q) = open(sys, p, loan)?;
     check_location(sys, location, true)?;
-    if let Some(u) = &o.unit {
+    if let Some(t) = &o.thing {
         let mut v = json!({ "state": "available" });
         if let Some(c) = text(p, "condition") {
             v["condition"] = json!(c);
         }
-        book.push(json!({ "op": "update", "id": u, "types": { UNIT: v } }));
-        book.push(json!({ "op": "link", "reference": format!("{UNIT}.location"), "from": u, "to": location }));
+        book.push(json!({ "op": "update", "id": t, "types": { THING: v } }));
+        place(&mut book, t, location);
     }
-    book.put(&item, location, q)?;
+    if let Some(item) = &o.item {
+        book.put(item, location, q)?;
+    }
     book.movement(
         "back",
-        &item,
+        o.item.as_deref(),
         q,
         About {
             to: Some(location),
-            unit: o.unit.as_deref(),
+            thing: o.thing.as_deref(),
             ..About::default()
         },
     );
@@ -181,21 +214,24 @@ pub fn write_off(host: &dyn Host, p: &Value) -> Result<Value, String> {
     let (loan, reason) = (needed(p, "loan")?, needed(p, "reason")?);
     let sys = host.system()?;
     let sys = sys.as_ref();
-    let (mut book, item, o, q) = open(sys, p, loan)?;
-    let worth = book.worth(&item, q);
-    let money = book.money(&item, worth.unwrap_or(0));
-    crate::book::within_limit(host, sys, &[money])?;
-    let cents = worth.map(|w| -w);
-    book.total(&item, -q, cents);
-    if let Some(u) = &o.unit {
-        book.push(json!({ "op": "update", "id": u, "types": { UNIT: { "state": "gone", "goneOn": book.day, "goneReason": reason } } }));
+    let (mut book, o, q) = open(sys, p, loan)?;
+    let mut cents = None;
+    if let Some(item) = &o.item {
+        let worth = book.worth(item, q);
+        let money = book.money(item, worth.unwrap_or(0));
+        crate::book::within_limit(host, sys, &[money])?;
+        cents = worth.map(|w| -w);
+        book.total(item, -q, cents);
+    }
+    if let Some(t) = &o.thing {
+        book.push(json!({ "op": "update", "id": t, "types": { THING: { "state": "gone", "goneOn": book.day, "goneReason": reason } } }));
     }
     book.movement(
         "lost",
-        &item,
+        o.item.as_deref(),
         q,
         About {
-            unit: o.unit.as_deref(),
+            thing: o.thing.as_deref(),
             cents,
             reason: Some(reason),
             ..About::default()
@@ -214,7 +250,7 @@ pub fn guard_person(host: &dyn Host, p: &Value) -> Result<Value, String> {
         return Ok(json!({}));
     };
     for loan in crate::all_ends(sys, person, "stockLoans")? {
-        if read(sys, &loan)?.1.outstanding > 0 {
+        if read(sys, &loan)?.outstanding > 0 {
             return Err(error(
                 "stock.person_has_loans",
                 409,

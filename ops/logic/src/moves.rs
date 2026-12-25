@@ -4,10 +4,11 @@ use std::collections::BTreeMap;
 
 use serde_json::{Value, json};
 
-use crate::book::{About, Book, booked, check_location, free_unit, within_limit};
+use crate::book::{About, Book, booked, check_location, within_limit};
 use crate::num::{self, Money, share};
+use crate::things::{bring, free, gone};
 use crate::{
-    ARTICLE, Gate, Host, ITEM, PART, PRODUCT, SET_ITEM, UNIT, all_ends, bad, date, error,
+    ARTICLE, Gate, Host, ITEM, PART, PRODUCT, SET_ITEM, THING, all_ends, bad, date, error,
     first_end, needed, part, quantity, require, text,
 };
 
@@ -19,25 +20,25 @@ pub(crate) fn check_concerns(host: &dyn Host, p: &Value) -> Result<(), String> {
     }
 }
 
-pub(crate) fn units_of(p: &Value) -> Result<Vec<String>, String> {
-    let mut units: Vec<String> = p["units"]
+pub(crate) fn things_of(p: &Value) -> Result<Vec<String>, String> {
+    let mut things: Vec<String> = p["things"]
         .as_array()
         .into_iter()
         .flatten()
         .filter_map(|u| u.as_str().map(String::from))
         .collect();
-    let n = units.len();
-    units.sort();
-    units.dedup();
-    if units.len() == n {
-        Ok(units)
+    let n = things.len();
+    things.sort();
+    things.dedup();
+    if things.len() == n {
+        Ok(things)
     } else {
-        Err(bad("units", "Name each unit once."))
+        Err(bad("things", "Name each thing once."))
     }
 }
 
-/// Serialized articles are booked by unit, all others by quantity alone.
-pub(crate) fn check_units(serialized: bool, q: i128, n: usize, what: &str) -> Result<(), String> {
+/// Serialized articles are booked piece by piece, all others by quantity alone.
+pub(crate) fn check_things(serialized: bool, q: i128, n: usize, what: &str) -> Result<(), String> {
     if serialized && q != n as i128 * 1000 {
         return Err(bad(what, "Name one for each piece of the quantity."));
     }
@@ -74,8 +75,8 @@ fn stocked(sys: &dyn Host, view: &Value) -> Result<bool, String> {
     Ok(part(&base, PART).and_then(|a| a.get("stocked")) == Some(&json!(true)))
 }
 
-/// `track` {article, tracking, serialized?, value?}: how an article is kept. The first time for a
-/// keeper; changing it for a manager.
+/// `track` {article, tracking, serialized?, value?, group?}: how an article is kept. The first time
+/// for a keeper; changing it for a manager. An empty `group` takes the group away.
 pub fn track(host: &dyn Host, p: &Value) -> Result<Value, String> {
     require(host, Gate::Keeper)?;
     let article = needed(p, "article")?;
@@ -98,7 +99,7 @@ pub fn track(host: &dyn Host, p: &Value) -> Result<Value, String> {
                 "stock.serialized_value",
                 422,
                 "an article is kept with identifiers or with its value, not both",
-                "Keep devices by quantity; each unit still names what it cost.",
+                "Keep it by quantity; each piece still names what it cost.",
                 json!({ "article": article }),
             ));
         }
@@ -124,10 +125,11 @@ pub fn track(host: &dyn Host, p: &Value) -> Result<Value, String> {
         if !stocked(sys, &view)? {
             return refuse("the catalogue does not mark the article as kept in stock");
         }
-        sys.order(
-            &json!([{ "op": "attach", "id": article, "type": ITEM, "values": {
-            "tracking": tracking, "serialized": p["serialized"] == true, "quantity": "0.000", "bookings": 0 } }]),
-        )?;
+        let mut v = json!({ "tracking": tracking, "serialized": p["serialized"] == true, "quantity": "0.000", "bookings": 0 });
+        if let Some(g) = text(p, "group") {
+            v["group"] = json!(g);
+        }
+        sys.order(&json!([{ "op": "attach", "id": article, "type": ITEM, "values": v }]))?;
         return Ok(json!({ "article": article, "tracking": tracking }));
     }
     require(host, Gate::Manager)?;
@@ -172,6 +174,9 @@ pub fn track(host: &dyn Host, p: &Value) -> Result<Value, String> {
         }
     }
     let mut set = json!({ "tracking": tracking, "serialized": want });
+    if !p["group"].is_null() {
+        set["group"] = text(p, "group").map_or(Value::Null, |g| json!(g));
+    }
     if was && !valued {
         let cents = book.item(article).cents;
         if cents != 0 {
@@ -214,7 +219,7 @@ pub fn receive(host: &dyn Host, p: &Value) -> Result<Value, String> {
         .flatten()
         .filter_map(Value::as_str)
         .collect();
-    check_units(book.item(article).serialized, q, serials.len(), "serials")?;
+    check_things(book.item(article).serialized, q, serials.len(), "serials")?;
     // `cost` is what the whole line cost; a price per base unit rarely comes out even in cents
     let cost = match (&p["cost"], &p["unitCost"]) {
         (Value::Null, Value::Null) => None,
@@ -263,7 +268,7 @@ pub fn receive(host: &dyn Host, p: &Value) -> Result<Value, String> {
     }
     let mut refs = vec![];
     for (n, s) in serials.iter().enumerate() {
-        let r = book.local("unit");
+        let r = book.local("thing");
         let mut v = json!({ "identifier": s, "state": "available", "acquiredOn": book.day });
         if let Some(c) = &cost {
             v["cost"] = c.with(share(c.cents, 1000, q)).json();
@@ -272,11 +277,11 @@ pub fn receive(host: &dyn Host, p: &Value) -> Result<Value, String> {
             v["condition"] = json!(c);
         }
         let room = book.room.clone();
-        book.push(json!({ "op": "create", "ref": r, "room": room, "types": { UNIT: v } }));
+        book.push(json!({ "op": "create", "ref": r, "room": room, "types": { THING: v } }));
         book.push(
-            json!({ "op": "link", "reference": format!("{UNIT}.item"), "from": r, "to": article }),
+            json!({ "op": "link", "reference": format!("{THING}.item"), "from": r, "to": article }),
         );
-        book.push(json!({ "op": "link", "reference": format!("{UNIT}.location"), "from": r, "to": location }));
+        book.push(json!({ "op": "link", "reference": format!("{THING}.location"), "from": r, "to": location }));
         // each piece has a movement of its own, so its history starts with its receipt
         let key = key.map(|k| {
             if n == 0 {
@@ -291,7 +296,7 @@ pub fn receive(host: &dyn Host, p: &Value) -> Result<Value, String> {
             1000,
             About {
                 to: Some(location),
-                unit: Some(&r),
+                thing: Some(&r),
                 key,
                 reason,
                 ..About::default()
@@ -305,7 +310,7 @@ pub fn receive(host: &dyn Host, p: &Value) -> Result<Value, String> {
             .map(|r| done[r.as_str()].clone())
             .collect::<Vec<_>>()
     };
-    Ok(json!({ "movement": done[movements[0].as_str()], "units": ids(&refs) }))
+    Ok(json!({ "movement": done[movements[0].as_str()], "things": ids(&refs) }))
 }
 
 /// The cost of one base unit in hundredths of a cent: an order unit divided into base units rarely
@@ -357,7 +362,7 @@ pub(crate) fn dissolve(
     Ok(out)
 }
 
-/// `issue` {article, location, quantity, units?, left?, concerns?, reason?, day?, key?}: takes out,
+/// `issue` {article, location, quantity, things?, left?, concerns?, reason?, day?, key?}: takes out,
 /// a set by its parts. `left`: what remains on the shelf afterwards; the difference to the stock is
 /// booked first.
 pub fn issue(host: &dyn Host, p: &Value) -> Result<Value, String> {
@@ -377,7 +382,7 @@ pub fn issue(host: &dyn Host, p: &Value) -> Result<Value, String> {
         return Ok(json!({ "movements": [id], "repeated": true }));
     }
     check_location(sys, location, false)?;
-    let units = units_of(p)?;
+    let things = things_of(p)?;
     if let left @ (Value::String(_) | Value::Number(_)) = &p["left"] {
         let left = num::parse(left, 3)
             .filter(|l| *l >= 0)
@@ -397,18 +402,18 @@ pub fn issue(host: &dyn Host, p: &Value) -> Result<Value, String> {
         let serialized = book.item(piece).serialized;
         if serialized && piece != article {
             return Err(error(
-                "stock.set_with_units",
+                "stock.set_with_things",
                 409,
                 "a part of the set is kept by identifiers",
-                "Take the parts of the set out one by one and name the units.",
+                "Take the parts of the set out one by one and name the things.",
                 json!({ "article": piece }),
             ));
         }
-        check_units(
+        check_things(
             serialized,
             *q,
-            if piece == article { units.len() } else { 0 },
-            "units",
+            if piece == article { things.len() } else { 0 },
+            "things",
         )?;
         let key = text(p, "key").map(|k| {
             if refs.is_empty() {
@@ -418,22 +423,16 @@ pub fn issue(host: &dyn Host, p: &Value) -> Result<Value, String> {
             }
         });
         if serialized {
-            for (n, unit) in units.iter().enumerate() {
+            for (n, id) in things.iter().enumerate() {
                 let key = key.as_ref().map(|k| {
                     if n == 0 {
                         k.clone()
                     } else {
-                        format!("{k}:{unit}")
+                        format!("{k}:{id}")
                     }
                 });
-                refs.push(unit_gone(
-                    &mut book,
-                    unit,
-                    piece,
-                    location,
-                    key,
-                    text(p, "reason"),
-                )?);
+                let thing = free(sys, id, piece, location)?;
+                refs.push(gone(&mut book, &thing, "issue", key, text(p, "reason"))?);
             }
             continue;
         }
@@ -442,7 +441,7 @@ pub fn issue(host: &dyn Host, p: &Value) -> Result<Value, String> {
         book.total(piece, -q, cents);
         refs.push(book.movement(
             "issue",
-            piece,
+            piece.as_str(),
             *q,
             About {
                 from: Some(location),
@@ -457,64 +456,7 @@ pub fn issue(host: &dyn Host, p: &Value) -> Result<Value, String> {
     Ok(json!({ "movements": refs.iter().map(|r| &done[r.as_str()]).collect::<Vec<_>>() }))
 }
 
-/// One unit leaves for good.
-pub(crate) fn unit_gone(
-    book: &mut Book,
-    unit: &str,
-    item: &str,
-    location: &str,
-    key: Option<String>,
-    reason: Option<&str>,
-) -> Result<String, String> {
-    free_unit(book.sys, unit, item, location)?;
-    let cents = book.worth(item, 1000).map(|c| -c);
-    book.take(item, location, 1000)?;
-    book.total(item, -1000, cents);
-    let mut v = json!({ "state": "gone", "goneOn": book.day });
-    if let Some(r) = reason {
-        v["goneReason"] = json!(r);
-    }
-    book.push(json!({ "op": "update", "id": unit, "types": { UNIT: v } }));
-    book.push(json!({ "op": "unlink", "id": unit, "end": "location" }));
-    Ok(book.movement(
-        "issue",
-        item,
-        1000,
-        About {
-            from: Some(location),
-            unit: Some(unit),
-            cents,
-            key,
-            reason,
-            ..About::default()
-        },
-    ))
-}
-
-/// `retire` {unit, reason}: a unit that is on hand is no longer used.
-pub fn retire(host: &dyn Host, p: &Value) -> Result<Value, String> {
-    require(host, Gate::Keeper)?;
-    let (unit, reason) = (needed(p, "unit")?, needed(p, "reason")?);
-    let sys = host.system()?;
-    let sys = sys.as_ref();
-    let view = sys.get(unit)?;
-    let (Some(item), Some(location)) = (first_end(&view, "item"), first_end(&view, "location"))
-    else {
-        return Err(error(
-            "stock.unit_not_there",
-            409,
-            "the unit is lent or already gone",
-            "Take it back first, or write the loan off.",
-            json!({ "unit": unit }),
-        ));
-    };
-    let mut book = Book::open(sys, p, std::slice::from_ref(&item))?;
-    let r = unit_gone(&mut book, unit, &item, &location, None, Some(reason))?;
-    let done = book.close()?;
-    Ok(json!({ "movement": done[r.as_str()] }))
-}
-
-/// `transfer` {article, from, to, quantity, units?, reason?, day?}: value and totals stay.
+/// `transfer` {article, from, to, quantity, things?, reason?, day?}: value and totals stay.
 pub fn transfer(host: &dyn Host, p: &Value) -> Result<Value, String> {
     require(host, Gate::Keeper)?;
     let (article, from, to) = (needed(p, "article")?, needed(p, "from")?, needed(p, "to")?);
@@ -527,33 +469,30 @@ pub fn transfer(host: &dyn Host, p: &Value) -> Result<Value, String> {
     let mut book = Book::open(sys, p, &[article.to_string()])?;
     check_location(sys, from, false)?;
     check_location(sys, to, true)?;
-    let units = units_of(p)?;
-    check_units(book.item(article).serialized, q, units.len(), "units")?;
-    book.take(article, from, q)?;
-    book.put(article, to, q)?;
-    let about = |unit| About {
-        from: Some(from),
-        to: Some(to),
-        unit,
-        reason: text(p, "reason"),
-        ..About::default()
-    };
+    let things = things_of(p)?;
+    check_things(book.item(article).serialized, q, things.len(), "things")?;
     let mut refs = vec![];
-    if units.is_empty() {
-        refs.push(book.movement("transfer", article, q, about(None)));
+    if things.is_empty() {
+        book.take(article, from, q)?;
+        book.put(article, to, q)?;
+        let about = About {
+            from: Some(from),
+            to: Some(to),
+            reason: text(p, "reason"),
+            ..About::default()
+        };
+        refs.push(book.movement("transfer", article, q, about));
     }
-    for unit in &units {
-        free_unit(sys, unit, article, from)?;
-        book.push(json!({ "op": "unlink", "id": unit, "end": "location" }));
-        book.push(json!({ "op": "link", "reference": format!("{UNIT}.location"), "from": unit, "to": to }));
-        refs.push(book.movement("transfer", article, 1000, about(Some(unit.as_str()))));
+    for id in &things {
+        let thing = free(sys, id, article, from)?;
+        refs.push(bring(&mut book, &thing, to, text(p, "reason"))?);
     }
     let done = book.close()?;
     Ok(json!({ "movements": refs.iter().map(|r| &done[r.as_str()]).collect::<Vec<_>>() }))
 }
 
 /// `returnToSupplier` {article, location, quantity, concerns?, reason?, day?, key?}: leaves at the
-/// average cost. Units go back with `issue`.
+/// average cost. Single pieces go back with `issue`.
 pub fn return_to_supplier(host: &dyn Host, p: &Value) -> Result<Value, String> {
     require(host, Gate::Keeper)?;
     let (article, location) = (needed(p, "article")?, needed(p, "location")?);
@@ -568,7 +507,7 @@ pub fn return_to_supplier(host: &dyn Host, p: &Value) -> Result<Value, String> {
     if book.item(article).serialized {
         return Err(bad(
             "article",
-            "Its pieces have identifiers: use issue and name the units.",
+            "Its pieces have identifiers: use issue and name the things.",
         ));
     }
     check_location(sys, location, false)?;

@@ -7,13 +7,17 @@ module.
 
 1. The caller's right is checked with the caller's own identity: `create` on `stock:Movement` lets
    someone take things out, on `stock:Loan` keep the stock, on `stock:Settings` manage it.
-2. The module's account holds the articles concerned, in the order of their ids. Two bookings of one
+2. The module's account holds the articles concerned, and things without an article, in the order of
+   their ids. Two bookings of one
    article therefore run one after the other.
 3. The booking is worked out in memory (`ops/logic/src/book.rs`) and written at once.
-4. Before every write the hook `guardWrites` refuses quantities, movements, pieces, loans, counts and
+4. Before every write the hook `guardWrites` refuses quantities, movements, things, loans, counts and
    hand-overs that anyone but the module's account writes, links, freezes or deletes, administrators
    included. Placing and moving objects between rooms runs no hooks in the kernel: do not give
    people the rights `place` and `remove` on these types.
+5. One write is the caller's own. The module's account cannot read an object of another module, so
+   `addThing` lets the caller attach the entry `stock:Thing`, and the hook accepts only a plain one.
+   From then on the account reads the entry, not the rest of the object, and writes it alone.
 
 ## Quantities and values
 
@@ -24,16 +28,27 @@ module.
 - What is found has the average cost; if nothing was left, the average cost when the stock ran out.
 - When an invoice differs from the order, the share of what is still there changes the value and the
   rest is an expense.
-- Pieces with an identifier carry their own cost and have no value in stock.
+- Pieces with an identifier name what they cost and have no value in stock; what they are worth is told
+  by accounting.
 
 Quantities are integers in thousandths and amounts integers in cents while the module works with them.
+
+## Single things
+
+- A `stock:Thing` says where a single thing is. It is a piece of an article, a thing with a name of its
+  own, or an entry at an object of another module. Its state is `available`, `lent` or `gone`; available
+  without a location means that nobody has said where it is.
+- Whoever owns the object cannot delete it while it is in the inventory: the hook on deleting
+  `stock:Thing` refuses, whatever rights the caller has. The same hook keeps it from being frozen.
+- `stock:Used` is attached the first time a thing is lent. It keeps the thing from being handed out as
+  sold until someone releases it; lending it again ends the release.
 
 ## Not built yet
 
 - Taking an article out of the stock-keeping again
 - The value of sold goods that come back: `receive` takes the cost the caller names
 - A task for loans that are overdue
-- Counting pieces with an identifier
+- Counting all locations at once
 
 ## References to other modules
 
@@ -44,6 +59,6 @@ its account needs no rights on their objects.
 
 `cargo test` in `ops/` runs the logic against a small in-memory kernel. After each test the levels and
 open loans of every article must add up to its total, and the values of its movements to its value.
-The module has also run on kernel 0.13.0-alpha.1 with a database, in a scenario with accounts of
+The module has also run on kernel 0.13.0-alpha.4 with a database, in a scenario with accounts of
 different profiles and two people taking the last pieces at the same time. That run is not part of the
 automatic checks yet.

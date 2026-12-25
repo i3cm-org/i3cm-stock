@@ -6,7 +6,8 @@ use std::collections::BTreeMap;
 use serde_json::{Value, json};
 
 use crate::book::{About, Book, all, check_location};
-use crate::moves::{check_concerns, check_units, dissolve, unit_gone, units_of};
+use crate::moves::{check_concerns, check_things, dissolve, things_of};
+use crate::things::{check_sale, free, gone, only_used, serialized};
 use crate::{
     Gate, HAND_OVER, HAND_OVER_LINE, Host, ITEM, all_ends, bad, date, error, first_end, needed,
     num, part, quantity, require, room, text,
@@ -100,10 +101,16 @@ pub fn hand_over(host: &dyn Host, p: &Value) -> Result<Value, String> {
         return Ok(json!({ "handOver": id, "repeated": true }));
     }
     let mut pieces: BTreeMap<String, i128> = BTreeMap::new();
+    // articles of which only pieces are left that were lent before
+    let mut used: Vec<String> = vec![];
     for line in lines {
         for (piece, q) in dissolve(sys, needed(line, "article")?, quantity(line, "quantity")?)? {
             // what is not kept in stock is nobody's task here
-            if part(&sys.get(&piece)?, ITEM).is_some() {
+            let view = sys.get(&piece)?;
+            if part(&view, ITEM).is_some() {
+                if serialized(&view) && !pieces.contains_key(&piece) && only_used(sys, &piece)? {
+                    used.push(piece.clone());
+                }
                 *pieces.entry(piece).or_insert(0) += q;
             }
         }
@@ -167,11 +174,13 @@ pub fn hand_over(host: &dyn Host, p: &Value) -> Result<Value, String> {
         }
         None => sys.order(&Value::Array(ops))?,
     };
-    // whoever only asks learns nothing about sets and stock they could not read
+    // whoever only asks learns nothing about sets and stock they could not read, but is told when what
+    // they sell is no longer new
     if now.is_none() && !crate::allows(host, Gate::User)? {
-        return Ok(json!({ "handOver": done[r.as_str()] }));
+        used.retain(|u| lines.iter().any(|l| text(l, "article") == Some(u)));
+        return Ok(json!({ "handOver": done[r.as_str()], "onlyUsed": used }));
     }
-    Ok(json!({ "handOver": done[r.as_str()], "open": open }))
+    Ok(json!({ "handOver": done[r.as_str()], "open": open, "onlyUsed": used }))
 }
 
 fn line_rest(view: &Value) -> i128 {
@@ -183,8 +192,8 @@ fn line_rest(view: &Value) -> i128 {
     n("quantity") - n("handed")
 }
 
-/// `handOut` {line, location, quantity?, units?, day?}: a line leaves the stock, as a whole or in
-/// part.
+/// `handOut` {line, location, quantity?, things?, day?}: a line leaves the stock, as a whole or in
+/// part. A piece that was lent before is refused until someone releases it.
 pub fn hand_out(host: &dyn Host, p: &Value) -> Result<Value, String> {
     require(host, Gate::User)?;
     let (line, location) = (needed(p, "line")?, needed(p, "location")?);
@@ -222,13 +231,15 @@ pub fn hand_out(host: &dyn Host, p: &Value) -> Result<Value, String> {
         .and_then(|h| h.get("concerns"))
         .and_then(Value::as_str)
         .map(String::from);
-    let units = units_of(p)?;
-    check_units(book.item(&item).serialized, q, units.len(), "units")?;
-    if units.is_empty() {
+    let things = things_of(p)?;
+    check_things(book.item(&item).serialized, q, things.len(), "things")?;
+    if things.is_empty() {
         take(&mut book, &item, location, q)?;
     }
-    for unit in &units {
-        unit_gone(&mut book, unit, &item, location, None, Some("handed out"))?;
+    for id in &things {
+        let thing = free(sys, id, &item, location)?;
+        check_sale(&thing)?;
+        gone(&mut book, &thing, "issue", None, Some("handed out"))?;
     }
     let handed = part(&view, HAND_OVER_LINE)
         .and_then(|l| num::parse(l.get("handed")?, 3))

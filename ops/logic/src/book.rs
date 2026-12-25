@@ -7,8 +7,7 @@ use serde_json::{Map, Value, json};
 
 use crate::num::{self, Money, share};
 use crate::{
-    ARTICLE, Host, ITEM, LEVEL, LOCATION, MOVEMENT, SETTINGS, bad, error, first_end, part, room,
-    text,
+    ARTICLE, Host, ITEM, LEVEL, LOCATION, MOVEMENT, SETTINGS, bad, error, part, room, text,
 };
 
 pub struct ItemState {
@@ -40,7 +39,7 @@ struct LevelState {
 pub struct About<'a> {
     pub from: Option<&'a str>,
     pub to: Option<&'a str>,
-    pub unit: Option<&'a str>,
+    pub thing: Option<&'a str>,
     pub cents: Option<i128>,
     pub expensed: Option<i128>,
     pub key: Option<String>,
@@ -163,19 +162,32 @@ impl<'a> Book<'a> {
         params: &Value,
         articles: &[String],
     ) -> Result<Book<'a>, String> {
+        Book::open_with(sys, params, articles, &[])
+    }
+
+    /// As `open`, and holds things that belong to no article: they have no other lock.
+    pub fn open_with(
+        sys: &'a dyn Host,
+        params: &Value,
+        articles: &[String],
+        things: &[String],
+    ) -> Result<Book<'a>, String> {
         let mut ids = articles.to_vec();
         ids.sort();
         ids.dedup();
         for id in &ids {
             read_item(sys, id)?; // refuses an article that is not kept before holding any
         }
-        let holds: Vec<Value> = ids
+        let mut held = [&ids[..], things].concat();
+        held.sort();
+        held.dedup();
+        let holds: Vec<Value> = held
             .iter()
             .map(|id| json!({ "op": "hold", "id": id }))
             .collect();
         sys.order(&Value::Array(holds))?;
         let mut items = BTreeMap::new();
-        let mut seed = String::new();
+        let mut seed = format!("{things:?}");
         for id in ids {
             let item = read_item(sys, &id)?;
             // the number grows with every booking, so names do not repeat within an order
@@ -335,25 +347,20 @@ impl<'a> Book<'a> {
         self.ops.push(op);
     }
 
-    pub fn movement(&mut self, kind: &str, item: &str, q: i128, a: About) -> String {
-        let currency = self
-            .item(item)
-            .currency
-            .clone()
-            .unwrap_or_else(|| "EUR".into());
-        let money = |cents: i128| {
-            Money {
-                cents,
-                currency: currency.clone(),
-            }
-            .json()
-        };
+    /// `item`: none for a thing that belongs to no article; such a movement has no value.
+    pub fn movement<'x>(
+        &mut self,
+        kind: &str,
+        item: impl Into<Option<&'x str>>,
+        q: i128,
+        a: About,
+    ) -> String {
+        let item = item.into();
         let mut v = json!({ "kind": kind, "day": self.day, "quantity": num::qty(q) });
-        if let Some(c) = a.cents {
-            v["value"] = money(c);
-        }
-        if let Some(c) = a.expensed {
-            v["expensed"] = money(c);
+        for (name, cents) in [("value", a.cents), ("expensed", a.expensed)] {
+            if let (Some(i), Some(c)) = (item, cents) {
+                v[name] = self.money(i, c).json();
+            }
         }
         for (name, value) in [
             ("key", a.key.as_deref()),
@@ -368,10 +375,10 @@ impl<'a> Book<'a> {
         let r = self.local("movement");
         self.push(json!({ "op": "create", "ref": r, "room": self.room, "types": { MOVEMENT: v } }));
         for (end, target) in [
-            ("item", Some(item)),
+            ("item", item),
             ("from", a.from),
             ("to", a.to),
-            ("unit", a.unit),
+            ("thing", a.thing),
         ] {
             if let Some(t) = target {
                 self.push(json!({ "op": "link", "reference": format!("{MOVEMENT}.{end}"), "from": r, "to": t }));
@@ -518,26 +525,5 @@ pub fn within_limit(host: &dyn Host, sys: &dyn Host, worth: &[Money]) -> Result<
         "the correction is worth more than you may book",
         "Ask a manager of the stock to book it.",
         json!({ "limit": limit.json(), "worth": worth.iter().map(Money::json).collect::<Vec<_>>() }),
-    ))
-}
-
-/// The unit's article, checked to be free at `location`.
-pub fn free_unit(sys: &dyn Host, unit: &str, item: &str, location: &str) -> Result<(), String> {
-    let view = sys.get(unit)?;
-    let state = part(&view, crate::UNIT)
-        .and_then(|u| u.get("state"))
-        .and_then(Value::as_str);
-    if state == Some("available")
-        && first_end(&view, "item").as_deref() == Some(item)
-        && first_end(&view, "location").as_deref() == Some(location)
-    {
-        return Ok(());
-    }
-    Err(error(
-        "stock.unit_not_there",
-        409,
-        "the unit is not available at this location",
-        "Look up where the unit is or who has it.",
-        json!({ "unit": unit, "location": location, "state": state }),
     ))
 }
