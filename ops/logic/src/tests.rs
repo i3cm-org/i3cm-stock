@@ -264,7 +264,11 @@ impl Host for Me<'_> {
         if !self.1 {
             // the one write of a caller: an entry of the inventory, which the hook lets through
             let op = &ops[0];
-            assert_eq!((&op["op"], &op["type"]), (&json!("attach"), &json!(THING)), "{ops}");
+            assert_eq!(
+                (&op["op"], &op["type"]),
+                (&json!("attach"), &json!(THING)),
+                "{ops}"
+            );
             super::run(self, "guardWrites", &attach(&op["id"], &op["values"]))?;
         }
         let mut created = json!({});
@@ -1240,7 +1244,8 @@ fn desk(k: &Kernel) -> String {
 
 /// Two keys with identifiers at the office.
 fn keys(k: &Kernel) -> Vec<String> {
-    let p = json!({ "article": "key", "location": "office", "quantity": "2", "serials": ["7", "8"] });
+    let p =
+        json!({ "article": "key", "location": "office", "quantity": "2", "serials": ["7", "8"] });
     let r = k.run("receive", p).unwrap();
     let things = r["things"].as_array().unwrap();
     things.iter().map(|t| t.as_str().unwrap().into()).collect()
@@ -1253,7 +1258,10 @@ fn count(k: &Kernel, location: &str) -> String {
 
 fn line(k: &Kernel, count: &str, thing: &str) -> String {
     let lines = k.at(count, "lines").into_iter();
-    lines.into_iter().find(|l| k.at(l, "thing") == [thing]).unwrap()
+    lines
+        .into_iter()
+        .find(|l| k.at(l, "thing") == [thing])
+        .unwrap()
 }
 
 #[test]
@@ -1309,8 +1317,11 @@ fn an_object_of_another_module_enters_the_inventory_and_leaves_it() {
     );
     let e = k.run("describeThing", json!({ "thing": "bus", "name": "Bus" }));
     assert_eq!(e.unwrap_err()["params"]["parameter"], "name");
-    k.run("describeThing", json!({ "thing": "bus", "condition": "new" }))
-        .unwrap();
+    k.run(
+        "describeThing",
+        json!({ "thing": "bus", "condition": "new" }),
+    )
+    .unwrap();
     k.run("setLendable", json!({ "thing": "bus", "lendable": true }))
         .unwrap();
     let r = k.run("removeThing", json!({ "thing": "bus" })).unwrap();
@@ -1336,7 +1347,8 @@ fn an_object_of_another_module_enters_the_inventory_and_leaves_it() {
 fn a_caller_attaches_nothing_but_a_plain_entry() {
     let k = club();
     k.add("bus", "fleet:Vehicle", json!({}));
-    let ask = |id: &str, v: Value| super::run(&Me(&k, false), "guardWrites", &attach(&json!(id), &v));
+    let ask =
+        |id: &str, v: Value| super::run(&Me(&k, false), "guardWrites", &attach(&json!(id), &v));
     assert!(ask("bus", json!({ "state": "available" })).is_ok());
     for (id, v) in [
         ("bus", json!({ "state": "gone" })),
@@ -1345,7 +1357,10 @@ fn a_caller_attaches_nothing_but_a_plain_entry() {
         ("office", json!({ "state": "available" })),
         ("yilmaz", json!({ "state": "available" })),
     ] {
-        assert!(ask(id, v).unwrap_err().contains("stock.not_a_thing"), "{id}");
+        assert!(
+            ask(id, v).unwrap_err().contains("stock.not_a_thing"),
+            "{id}"
+        );
     }
     // a new object is not made by hand
     let mut p = attach(&json!("x"), &json!({ "state": "available" }));
@@ -1416,9 +1431,16 @@ fn only_what_is_lendable_is_lent() {
         k.run("lend", lend.clone()).unwrap_err()["error_id"],
         "stock.needs_identifiers"
     );
-    k.objects.borrow_mut().get_mut("shirt").unwrap().remove(PRODUCT);
-    k.run("setLendable", json!({ "article": "shirt", "lendable": false }))
-        .unwrap();
+    k.objects
+        .borrow_mut()
+        .get_mut("shirt")
+        .unwrap()
+        .remove(PRODUCT);
+    k.run(
+        "setLendable",
+        json!({ "article": "shirt", "lendable": false }),
+    )
+    .unwrap();
     assert_eq!(
         k.run("lend", lend.clone()).unwrap_err()["error_id"],
         "stock.not_lendable"
@@ -1429,7 +1451,10 @@ fn only_what_is_lendable_is_lent() {
         .unwrap();
     k.run("lend", lend).unwrap();
     // a piece is marked at its article
-    let e = k.run("setLendable", json!({ "thing": keys(&k)[0], "lendable": true }));
+    let e = k.run(
+        "setLendable",
+        json!({ "thing": keys(&k)[0], "lendable": true }),
+    );
     assert_eq!(e.unwrap_err()["params"]["parameter"], "thing");
     k.sound();
 }

@@ -71,12 +71,7 @@ pub(crate) fn not_there(thing: &Piece, location: Option<&str>) -> String {
 }
 
 /// A piece of `item`, free at `location`.
-pub(crate) fn free(
-    sys: &dyn Host,
-    id: &str,
-    item: &str,
-    location: &str,
-) -> Result<Piece, String> {
+pub(crate) fn free(sys: &dyn Host, id: &str, item: &str, location: &str) -> Result<Piece, String> {
     let thing = read(sys, id)?;
     if thing.state == "available"
         && thing.item.as_deref() == Some(item)
@@ -305,13 +300,7 @@ fn is_a_thing(view: &Value) -> bool {
 /// without a name. Everything else about it is written by the operations.
 pub(crate) fn guard_attach(sys: &dyn Host, p: &Value) -> Result<Value, String> {
     let v = &p["op"]["types"][THING];
-    let known = [
-        "state",
-        "identifier",
-        "condition",
-        "acquiredOn",
-        "cost",
-    ];
+    let known = ["state", "identifier", "condition", "acquiredOn", "cost"];
     let plain = v["state"] == "available"
         && v.as_object()
             .is_some_and(|v| v.keys().all(|k| known.contains(&k.as_str())));

@@ -55,7 +55,9 @@ pub fn start(host: &dyn Host, p: &Value) -> Result<Value, String> {
         json!({ "op": "link", "reference": format!("{COUNT}.location"), "from": name, "to": location }),
     ];
     let lines = [("item", &items), ("thing", &single)];
-    let lines = lines.iter().flat_map(|(end, ids)| ids.iter().map(move |id| (end, id)));
+    let lines = lines
+        .iter()
+        .flat_map(|(end, ids)| ids.iter().map(move |id| (end, id)));
     for (n, (end, id)) in lines.enumerate() {
         let line = format!("{name}-{n}");
         ops.push(
