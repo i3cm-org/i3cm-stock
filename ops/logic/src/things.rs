@@ -73,9 +73,11 @@ fn shows_more(view: &Value) -> bool {
     parts.any(|p| !p["type"].as_str().unwrap_or_default().starts_with("stock:"))
 }
 
-/// Who works with an object of another module has to be able to read it there, not only its entry.
+/// Who works with an object of another module has to be able to read it there, not only its entry. A
+/// manager need not: when that module is gone, someone has to be able to end the entry.
 pub(crate) fn check_seen(host: &dyn Host, thing: &Piece) -> Result<(), String> {
-    if !thing.foreign() || shows_more(&host.get(&thing.id)?) {
+    if !thing.foreign() || shows_more(&host.get(&thing.id)?) || crate::allows(host, Gate::Manager)?
+    {
         return Ok(());
     }
     Err(error(

@@ -57,7 +57,7 @@ in the tenant's time zone.
   carries parts of other modules the caller can see, it is refused (`stock.thing_has_parts`). Another module
   that must keep its part at a named thing refuses in its own hook on deleting.
 - **Things of another module**: whoever moves, lends, retires or describes one, or marks, releases or
-  removes it, must be able to read the object there, not only its entry. Taking it back and booking a
+  removes it, must be able to read the object there, not only its entry; a `manager` need not. Taking it back and booking a
   count need no more than `keeper`.
 - **Lending** needs the mark set by `setLendable`: at the article, at its base article for all variants,
   or at a thing without an article. What is sold as well (`catalog:Product`) is lent only piece by piece.

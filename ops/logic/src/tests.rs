@@ -1586,6 +1586,7 @@ fn who_cannot_read_the_object_does_not_work_with_its_entry() {
     k.run("addThing", json!({ "object": "bus", "location": "shed" }))
         .unwrap();
     *k.hidden.borrow_mut() = vec!["fleet:Vehicle"];
+    *k.gates.borrow_mut() = vec![MOVEMENT, LOAN, THING];
     let c = count(&k, "office");
     for (op, p) in [
         ("retire", json!({ "thing": "bus", "reason": "r" })),
@@ -1605,6 +1606,10 @@ fn who_cannot_read_the_object_does_not_work_with_its_entry() {
         assert_eq!(e["error_id"], "stock.thing_not_readable", "{op}");
     }
     assert_eq!(k.at("bus", "location"), ["shed"]);
+    // a manager can end the entry, also when the other module is gone
+    *k.gates.borrow_mut() = vec![MOVEMENT, LOAN, THING, SETTINGS];
+    k.run("retire", json!({ "thing": "bus", "reason": "r" }))
+        .unwrap();
 }
 
 #[test]
