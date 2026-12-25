@@ -234,7 +234,7 @@ fn guard_writes(host: &dyn Host, p: &Value) -> Result<Value, String> {
     // the module cannot read an object of another module, so whoever takes it into the inventory
     // attaches the entry; the kernel has checked the right to do so
     if p["type"] == THING && p["on"] == "create" && p["op"]["op"] == "attach" {
-        return things::guard_attach(sys.as_ref(), p);
+        return things::guard_attach(host, sys.as_ref(), p);
     }
     // the hook also runs when another type of the same object is written: the article of a stock item
     // belongs to the catalogue

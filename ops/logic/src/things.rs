@@ -60,6 +60,33 @@ pub(crate) fn open<'a>(
     Ok((book, read(sys, id)?))
 }
 
+impl Piece {
+    /// Whether it is an entry at an object of another module: neither a piece nor named here.
+    fn foreign(&self) -> bool {
+        self.item.is_none() && !self.named
+    }
+}
+
+/// Whether the view shows a part that does not belong to this module.
+fn shows_more(view: &Value) -> bool {
+    let mut parts = view["parts"].as_array().into_iter().flatten();
+    parts.any(|p| !p["type"].as_str().unwrap_or_default().starts_with("stock:"))
+}
+
+/// Who works with an object of another module has to be able to read it there, not only its entry.
+pub(crate) fn check_seen(host: &dyn Host, thing: &Piece) -> Result<(), String> {
+    if !thing.foreign() || shows_more(&host.get(&thing.id)?) {
+        return Ok(());
+    }
+    Err(error(
+        "stock.thing_not_readable",
+        422,
+        "the thing belongs to another module, where you may not read it",
+        "Ask for the right to read it there.",
+        json!({ "thing": thing.id }),
+    ))
+}
+
 pub(crate) fn not_there(thing: &Piece, location: Option<&str>) -> String {
     error(
         "stock.thing_not_there",
@@ -263,12 +290,12 @@ pub fn add(host: &dyn Host, p: &Value) -> Result<Value, String> {
         let done = sys.order(&Value::Array(ops))?;
         return Ok(json!({ "thing": done["thing"] }));
     };
-    // the caller has to see the object; the module's account cannot, so the caller attaches the entry
+    // the caller has to see the object; the module's account cannot, so the caller attaches the entry,
+    // and the kernel decides whether they may
     let view = host.get(object)?;
     if text(p, "name").is_some() {
         return Err(bad("name", "The object has a name of its own."));
     }
-    may_add(host, object)?;
     if part(&view, THING).is_some() {
         return Err(error(
             "stock.already_added",
@@ -298,16 +325,18 @@ fn is_a_thing(view: &Value) -> bool {
 
 /// The one write that is not the module's own: a new entry at an object of another module, free and
 /// without a name. Everything else about it is written by the operations.
-pub(crate) fn guard_attach(sys: &dyn Host, p: &Value) -> Result<Value, String> {
+pub(crate) fn guard_attach(host: &dyn Host, sys: &dyn Host, p: &Value) -> Result<Value, String> {
     let v = &p["op"]["types"][THING];
     let known = ["state", "identifier", "condition", "acquiredOn", "cost"];
     let plain = v["state"] == "available"
         && v.as_object()
             .is_some_and(|v| v.keys().all(|k| known.contains(&k.as_str())));
-    // what the module cannot read belongs to another module
-    let fits = p["id"]
-        .as_str()
-        .is_some_and(|id| sys.get(id).map_or(true, |view| is_a_thing(&view)));
+    // what the module cannot read may still be seen by the caller, who runs this hook
+    let fits = p["id"].as_str().is_some_and(|id| {
+        [host, sys]
+            .iter()
+            .all(|h| h.get(id).map_or(true, |v| is_a_thing(&v)))
+    });
     if plain && fits {
         return Ok(json!({}));
     }
@@ -328,6 +357,7 @@ pub fn remove(host: &dyn Host, p: &Value) -> Result<Value, String> {
     let sys = host.system()?;
     let sys = sys.as_ref();
     let (mut book, thing) = open(sys, p, id)?;
+    check_seen(host, &thing)?;
     let mut history = thing.item.is_some() || thing.used.is_some() || thing.state != "available";
     for end in ["movements", "loans", "countLines"] {
         history = history || !sys.ends(id, end, 0)?.is_empty();
@@ -342,6 +372,16 @@ pub fn remove(host: &dyn Host, p: &Value) -> Result<Value, String> {
         ));
     }
     if thing.named {
+        // deleting takes the parts of other modules with it
+        if shows_more(&host.get(id)?) {
+            return Err(error(
+                "stock.thing_has_parts",
+                409,
+                "another module has attached something to this thing",
+                "Remove it there first, or retire the thing.",
+                json!({ "thing": id }),
+            ));
+        }
         book.push(json!({ "op": "delete", "id": id }));
     } else {
         if thing.lendable {
@@ -365,6 +405,7 @@ pub fn describe(host: &dyn Host, p: &Value) -> Result<Value, String> {
     let sys = host.system()?;
     let sys = sys.as_ref();
     let (mut book, thing) = open(sys, p, id)?;
+    check_seen(host, &thing)?;
     if let Some(name) = text(p, "name") {
         if !thing.named {
             return Err(bad(
@@ -390,6 +431,7 @@ pub fn relocate(host: &dyn Host, p: &Value) -> Result<Value, String> {
     let sys = host.system()?;
     let sys = sys.as_ref();
     let (mut book, thing) = open(sys, p, id)?;
+    check_seen(host, &thing)?;
     check_location(sys, to, true)?;
     if thing.state != "available" {
         return Err(not_there(&thing, None));
@@ -413,6 +455,7 @@ pub fn recover(host: &dyn Host, p: &Value) -> Result<Value, String> {
     let sys = host.system()?;
     let sys = sys.as_ref();
     let (mut book, thing) = open(sys, p, id)?;
+    check_seen(host, &thing)?;
     check_location(sys, to, true)?;
     if thing.state != "gone" {
         return Err(error(
@@ -435,6 +478,7 @@ pub fn retire(host: &dyn Host, p: &Value) -> Result<Value, String> {
     let sys = host.system()?;
     let sys = sys.as_ref();
     let (mut book, thing) = open(sys, p, id)?;
+    check_seen(host, &thing)?;
     let r = gone(&mut book, &thing, "issue", None, Some(reason))?;
     let done = book.close()?;
     Ok(json!({ "movement": done[r.as_str()] }))
@@ -503,6 +547,7 @@ pub fn set_lendable(host: &dyn Host, p: &Value) -> Result<Value, String> {
         }
         (None, Some(t)) => {
             let thing = read(sys, t)?;
+            check_seen(host, &thing)?;
             if thing.item.is_some() {
                 return Err(bad("thing", "Mark its article instead."));
             }
@@ -556,6 +601,7 @@ pub fn release(host: &dyn Host, p: &Value) -> Result<Value, String> {
     let sys = host.system()?;
     let sys = sys.as_ref();
     let (mut book, thing) = open(sys, p, id)?;
+    check_seen(host, &thing)?;
     if thing.used.is_none() || thing.state != "available" {
         return Err(error(
             "stock.not_to_release",

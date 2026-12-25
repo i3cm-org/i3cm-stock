@@ -54,7 +54,11 @@ in the tenant's time zone.
   listed by the filter `@stock:withoutPlace`. Pieces of an article come in with `receive`.
 - **`removeThing`** takes back a mistake. It works as long as nothing was booked for the thing: a thing
   with a name of its own is deleted, an object of another module loses only its entry. If the thing
-  carries parts of other modules, such as an open task, finish them first.
+  carries parts of other modules the caller can see, it is refused (`stock.thing_has_parts`). Another module
+  that must keep its part at a named thing refuses in its own hook on deleting.
+- **Things of another module**: whoever moves, lends, retires or describes one, or marks, releases or
+  removes it, must be able to read the object there, not only its entry. Taking it back and booking a
+  count need no more than `keeper`.
 - **Lending** needs the mark set by `setLendable`: at the article, at its base article for all variants,
   or at a thing without an article. What is sold as well (`catalog:Product`) is lent only piece by piece.
 - **`countThing`** adds a thing that stands at the location although the list does not name it. Booking the
@@ -90,6 +94,8 @@ inventory and reads things and movements, nothing else.
 | `stock.already_added` | 409 | the object is in the inventory already |
 | `stock.not_a_thing` | 409 | an article, a person, an object of the stock, or an entry with values of its own is to be attached |
 | `stock.thing_has_history` | 409 | something was booked for the thing; retire it |
+| `stock.thing_has_parts` | 409 | another module has attached something to a named thing that is to be removed |
+| `stock.thing_not_readable` | 422 | the thing belongs to another module, where the caller may not read it |
 | `stock.not_gone` | 409 | a thing to be recovered is not gone |
 | `stock.not_serialized` | 409 | the article of a thing to be recovered is now kept by quantity |
 | `stock.not_lendable` | 409 | the article or thing is not marked as something to lend |

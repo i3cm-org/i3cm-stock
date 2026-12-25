@@ -24,6 +24,7 @@ pub fn lend(host: &dyn Host, p: &Value) -> Result<Value, String> {
     let (mut book, item, thing, from, q) = match text(p, "thing") {
         Some(id) => {
             let (book, thing) = things::open(sys, p, id)?;
+            things::check_seen(host, &thing)?;
             let elsewhere = |given: Option<&str>, is: &Option<String>| {
                 given.is_some_and(|g| is.as_deref() != Some(g))
             };

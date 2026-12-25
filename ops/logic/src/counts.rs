@@ -117,8 +117,8 @@ pub fn count_line(host: &dyn Host, p: &Value) -> Result<Value, String> {
         let present = p["present"]
             .as_bool()
             .ok_or_else(|| bad("present", "Say whether the thing is there: true or false."))?;
+        hold(sys, &count)?;
         let (book, _) = things::open(sys, p, &thing)?;
-        open_count(sys, &count)?;
         return tick(book, sys, line, &thing, present);
     }
     let counted = num::parse(&p["counted"], 3)
@@ -127,6 +127,7 @@ pub fn count_line(host: &dyn Host, p: &Value) -> Result<Value, String> {
     let (Some(count), Some(item)) = (first_end(&view, "count"), first_end(&view, "item")) else {
         return Err(bad("line", "Pass the id of a stock:CountLine."));
     };
+    hold(sys, &count)?;
     let mut book = Book::open(sys, p, std::slice::from_ref(&item))?;
     let (_, location) = open_count(sys, &count)?;
     let expected = book.at(&item, &location)?;
@@ -150,7 +151,8 @@ fn tick(
     Ok(json!({ "line": line, "present": present }))
 }
 
-/// Holds an open count before its articles and things, so that its lines stay as they are read.
+/// Holds an open count, always before its articles and things: writing a line waits for the count, so
+/// the other order could end in a deadlock.
 fn hold(sys: &dyn Host, count: &str) -> Result<(), String> {
     open_count(sys, count)?;
     sys.order(&json!([{ "op": "hold", "id": count }]))?;
@@ -166,6 +168,7 @@ pub fn count_thing(host: &dyn Host, p: &Value) -> Result<Value, String> {
     let sys = sys.as_ref();
     hold(sys, count)?;
     let (mut book, thing) = things::open(sys, p, id)?;
+    things::check_seen(host, &thing)?;
     if thing.state == "lent" {
         return Err(things::not_there(&thing, None));
     }

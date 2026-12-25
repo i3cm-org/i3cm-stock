@@ -89,7 +89,7 @@ export const operations: OperationDef[] = [
  * Only the module's account writes these types and links their own ends, whoever starts the order.
  * The hooks look at each operation, not at the end of the order: an article is also an object of the
  * catalogue, and other modules may link to a movement in the order that makes it. One write is the
- * caller's own: a new, empty `stock:Thing` attached to an object the module cannot read (`addThing`).
+ * caller's own: a new, plain `stock:Thing` attached to an object the module cannot read (`addThing`).
  */
 export const hooks: HookDef[] = [
   { type: "stock:Item", on: "create", phase: "before", op: "guardWrites" },

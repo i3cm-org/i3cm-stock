@@ -39,7 +39,9 @@ Quantities are integers in thousandths and amounts integers in cents while the m
   own, or an entry at an object of another module. Its state is `available`, `lent` or `gone`; available
   without a location means that nobody has said where it is.
 - Whoever owns the object cannot delete it while it is in the inventory: the hook on deleting
-  `stock:Thing` refuses, whatever rights the caller has. The same hook keeps it from being frozen.
+  `stock:Thing` refuses, whatever rights the caller has. The same hook keeps it from being frozen. One
+  limit: an object that is a part of a whole goes when its whole is deleted, because the kernel runs no
+  hooks for the parts. A loan of such a thing then stays open until someone takes it back or writes it off.
 - `stock:Used` is attached the first time a thing is lent. It keeps the thing from being handed out as
   sold until someone releases it; lending it again ends the release.
 

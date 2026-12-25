@@ -73,6 +73,8 @@ struct Kernel {
     refs: RefCell<BTreeMap<String, String>>,
     /// Profiles of the caller, by the type whose `create` they carry.
     gates: RefCell<Vec<&'static str>>,
+    /// Types the caller cannot read.
+    hidden: RefCell<Vec<&'static str>>,
 }
 
 struct Me<'a>(&'a Kernel, bool);
@@ -128,6 +130,7 @@ impl Kernel {
     }
     /// One more operation in the open order: local names stay taken.
     fn step(&self, op: &str, p: Value) -> Result<Value, Value> {
+        self.held.borrow_mut().clear();
         // an order that fails leaves nothing behind
         let (o, l) = (self.objects.borrow().clone(), self.links.borrow().clone());
         super::run(&Me(self, false), op, &p).map_err(|e| {
@@ -214,10 +217,27 @@ impl Host for Me<'_> {
                 json!({ "id": id }),
             ));
         };
+        let readable = |t: &str| {
+            if self.1 {
+                system_may("read", t)
+            } else {
+                !self.0.hidden.borrow().contains(&t)
+            }
+        };
         let parts: Vec<Value> = o
             .iter()
+            .filter(|(t, _)| readable(t))
             .map(|(t, a)| json!({ "type": t, "attributes": a }))
             .collect();
+        if parts.is_empty() {
+            return Err(error(
+                "object.not_found",
+                404,
+                "not found",
+                "",
+                json!({ "id": id }),
+            ));
+        }
         let mut refs = json!({});
         for (r, back) in OPPOSITE {
             for end in [r.split_once('.').unwrap().1, back] {
@@ -269,6 +289,9 @@ impl Host for Me<'_> {
                 (&json!("attach"), &json!(THING)),
                 "{ops}"
             );
+            if !self.0.gates.borrow().contains(&THING) {
+                return Err(error("rights.denied", 403, "not allowed", "", json!({})));
+            }
             super::run(self, "guardWrites", &attach(&op["id"], &op["values"]))?;
         }
         let mut created = json!({});
@@ -284,7 +307,11 @@ impl Host for Me<'_> {
         for op in ops.as_array().unwrap() {
             match op["op"].as_str().unwrap() {
                 "hold" => {
-                    self.0.held.borrow_mut().insert(id(&op["id"]));
+                    let target = id(&op["id"]);
+                    let first = self.0.held.borrow().is_empty();
+                    let count = self.0.objects.borrow()[&target].contains_key(COUNT);
+                    assert!(first || !count, "a count is held before all else");
+                    self.0.held.borrow_mut().insert(target);
                 }
                 "create" => {
                     let r = op["ref"].as_str().unwrap();
@@ -324,6 +351,10 @@ impl Host for Me<'_> {
                     let target = id(&op["id"]);
                     for (t, v) in op["types"].as_object().unwrap() {
                         self.known(t, v, "write");
+                        if t == COUNT_LINE {
+                            let whole = self.0.at(&target, "count")[0].clone();
+                            assert!(self.0.held.borrow().contains(&whole), "a line of {whole}");
+                        }
                         if [ITEM, LEVEL, THING, USED].contains(&t.as_str()) {
                             let item = if t == ITEM {
                                 target.clone()
@@ -1369,11 +1400,11 @@ fn a_caller_attaches_nothing_but_a_plain_entry() {
     assert!(e.contains("stock.written_by_module"));
     // who may not take things in is told so
     *k.gates.borrow_mut() = vec![MOVEMENT];
-    for p in [json!({ "object": "bus" }), json!({ "name": "Desk" })] {
-        assert_eq!(
-            k.run("addThing", p).unwrap_err()["error_id"],
-            "stock.not_allowed"
-        );
+    for (p, id) in [
+        (json!({ "object": "bus" }), "rights.denied"),
+        (json!({ "name": "Desk" }), "stock.not_allowed"),
+    ] {
+        assert_eq!(k.run("addThing", p).unwrap_err()["error_id"], id);
     }
 }
 
@@ -1546,4 +1577,82 @@ fn an_article_belongs_to_a_group() {
     };
     assert_eq!(track("goods for sale"), "goods for sale");
     assert_eq!(track(""), Value::Null);
+}
+
+#[test]
+fn who_cannot_read_the_object_does_not_work_with_its_entry() {
+    let k = club();
+    k.add("bus", "fleet:Vehicle", json!({}));
+    k.run("addThing", json!({ "object": "bus", "location": "shed" }))
+        .unwrap();
+    *k.hidden.borrow_mut() = vec!["fleet:Vehicle"];
+    let c = count(&k, "office");
+    for (op, p) in [
+        ("retire", json!({ "thing": "bus", "reason": "r" })),
+        ("removeThing", json!({ "thing": "bus" })),
+        ("describeThing", json!({ "thing": "bus", "condition": "c" })),
+        ("moveThing", json!({ "thing": "bus", "location": "office" })),
+        (
+            "recoverThing",
+            json!({ "thing": "bus", "location": "office", "reason": "r" }),
+        ),
+        ("releaseForSale", json!({ "thing": "bus", "reason": "r" })),
+        ("setLendable", json!({ "thing": "bus", "lendable": true })),
+        ("lend", json!({ "thing": "bus", "person": "yilmaz" })),
+        ("countThing", json!({ "count": c, "thing": "bus" })),
+    ] {
+        let e = k.run(op, p).unwrap_err();
+        assert_eq!(e["error_id"], "stock.thing_not_readable", "{op}");
+    }
+    assert_eq!(k.at("bus", "location"), ["shed"]);
+}
+
+#[test]
+fn the_caller_is_asked_what_the_module_cannot_read() {
+    let k = club();
+    // the module's account reads no such type, the caller does
+    k.add("room", "base:Room", json!({}));
+    let e = k.run("addThing", json!({ "object": "room" })).unwrap_err();
+    assert_eq!(e["error_id"], "stock.not_a_thing");
+}
+
+#[test]
+fn the_owner_changes_the_object_but_not_its_entry() {
+    let k = club();
+    let hook = |on: &str, op: Value| {
+        let p = json!({ "phase": "before", "on": on, "type": THING, "id": "bus", "op": op });
+        super::run(&Me(&k, false), "guardWrites", &p)
+    };
+    let types = |t: &str| json!({ "op": "update", "id": "bus", "types": { t: {} } });
+    assert!(hook("update", types("fleet:Vehicle")).is_ok());
+    assert!(hook("update", types(THING)).is_err());
+    for op in ["delete", "freeze", "detach"] {
+        let on = if op == "freeze" { "freeze" } else { "delete" };
+        let e = hook(on, json!({ "op": op, "id": "bus" })).unwrap_err();
+        assert!(e.contains("stock.written_by_module"), "{op}");
+    }
+}
+
+#[test]
+fn a_thing_with_a_past_or_with_foreign_parts_is_not_removed() {
+    let k = club();
+    let d = desk(&k);
+    k.add(&d, "accounting:Asset", json!({}));
+    let remove = || k.run("removeThing", json!({ "thing": d }));
+    assert_eq!(remove().unwrap_err()["error_id"], "stock.thing_has_parts");
+    k.objects
+        .borrow_mut()
+        .get_mut(&d)
+        .unwrap()
+        .remove("accounting:Asset");
+    // on a list of a stocktaking, and missing there
+    let c = count(&k, "shed");
+    assert_eq!(remove().unwrap_err()["error_id"], "stock.thing_has_history");
+    let p = json!({ "line": line(&k, &c, &d), "present": false });
+    k.run("countLine", p).unwrap();
+    k.run("bookCount", json!({ "count": c })).unwrap();
+    assert_eq!(k.attr(&d, THING, "state"), "gone");
+    assert_eq!(k.at(&d, "movements").len(), 1);
+    assert!(k.all(LEVEL).is_empty());
+    assert_eq!(remove().unwrap_err()["error_id"], "stock.thing_has_history");
 }
