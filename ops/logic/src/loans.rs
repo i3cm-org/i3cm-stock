@@ -263,3 +263,28 @@ pub fn guard_person(host: &dyn Host, p: &Value) -> Result<Value, String> {
     }
     Ok(json!({}))
 }
+
+/// Hook `after` on deleting a person: their loans, all closed, let go of them, because the kernel
+/// deletes nothing a live object still points at. The ends of a deleted object cannot be read.
+pub fn release_person(host: &dyn Host, p: &Value) -> Result<Value, String> {
+    let sys = host.system()?;
+    let Some(person) = text(p, "id") else {
+        return Ok(json!({}));
+    };
+    loop {
+        let found = sys.blockers(person)?;
+        let ops: Vec<Value> = found["blockers"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|b| b["type"] == crate::LOAN && b["object"].is_string())
+            .map(
+                |b| json!({ "op": "unlink", "id": b["object"], "end": "person", "target": person }),
+            )
+            .collect();
+        if ops.is_empty() {
+            return Ok(json!({}));
+        }
+        sys.order(&json!(ops))?;
+    }
+}

@@ -458,6 +458,17 @@ impl Host for Me<'_> {
     fn rooms(&self) -> Result<Value, String> {
         Ok(json!({ "stock": "r1", "stock/loans": "r2" }))
     }
+    fn blockers(&self, id: &str) -> Result<Value, String> {
+        assert!(!self.0.objects.borrow().contains_key(id), "{id} is deleted");
+        let links = self.0.links.borrow();
+        let found: Vec<Value> = links
+            .iter()
+            .filter(|(_, _, to)| to == id)
+            .take(100)
+            .map(|(r, from, _)| json!({ "object": from, "type": r.split_once('.').unwrap().0 }))
+            .collect();
+        Ok(json!({ "blockers": found }))
+    }
     fn today(&self) -> Result<String, String> {
         Ok("2027-01-15".into())
     }
@@ -1251,17 +1262,27 @@ fn a_person_with_something_of_ours_is_not_deleted() {
     let k = club();
     paper(&k, "3");
     let loan = k.run("lend", json!({ "article": "paper", "location": "office", "person": "yilmaz", "quantity": "2" })).unwrap()["loan"].clone();
-    let delete = || {
-        super::run(
-            &Me(&k, false),
-            "guardPerson",
-            &json!({ "phase": "before", "on": "delete", "type": PERSON, "id": "yilmaz" }),
-        )
+    let hook = |phase: &str, op: &str| {
+        let p = json!({ "phase": phase, "on": "delete", "type": PERSON, "id": "yilmaz" });
+        super::run(&Me(&k, false), op, &p)
     };
-    assert!(delete().unwrap_err().contains("stock.person_has_loans"));
+    let e = hook("before", "guardPerson").unwrap_err();
+    assert!(e.contains("stock.person_has_loans"));
+    for _ in 0..120 {
+        let p = json!({ "article": "paper", "location": "office", "person": "yilmaz", "quantity": "1" });
+        let l = k.run("lend", p).unwrap()["loan"].clone();
+        k.run("takeBack", json!({ "loan": l, "location": "office" }))
+            .unwrap();
+    }
     k.run("takeBack", json!({ "loan": loan, "location": "office" }))
         .unwrap();
-    assert!(delete().is_ok());
+    hook("before", "guardPerson").unwrap();
+    assert_eq!(k.at("yilmaz", "stockLoans").len(), 121);
+    k.objects.borrow_mut().remove("yilmaz");
+    hook("after", "releasePerson").unwrap();
+    // the closed loans stay, without the person
+    assert!(k.at("yilmaz", "stockLoans").is_empty());
+    assert_eq!(k.all(LOAN).len(), 121);
 }
 
 /// A new thing with a name of its own, at the shed.

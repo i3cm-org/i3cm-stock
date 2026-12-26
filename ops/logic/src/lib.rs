@@ -46,6 +46,8 @@ pub trait Host {
     fn may(&self, id: &str, art: &str) -> Result<bool, String>;
     fn query(&self, t: &str, filter: &Value) -> Result<Value, String>;
     fn rooms(&self) -> Result<Value, String>;
+    /// What still points at an object that is deleted, at most 100.
+    fn blockers(&self, id: &str) -> Result<Value, String>;
     /// The calendar day in the tenant's zone.
     fn today(&self) -> Result<String, String>;
     /// A handle on the open order acting as the module's account.
@@ -87,6 +89,7 @@ pub fn run(host: &dyn Host, op: &str, p: &Value) -> Result<Value, String> {
         "bookCount" => counts::book(host, p),
         "guardWrites" => guard_writes(host, p),
         "guardPerson" => loans::guard_person(host, p),
+        "releasePerson" => loans::release_person(host, p),
         _ => Err(error(
             "stock.unknown_operation",
             404,

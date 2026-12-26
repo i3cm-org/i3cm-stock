@@ -1,6 +1,6 @@
 import type { ProfileDef, OperationDef, HookDef, CarrierDef, FilterDef } from "@i3cm/lib";
 
-export const module = { name: "stock", requires: ["base", "catalog"], version: "0.1.0-alpha.1", minKernel: "0.13.0" };
+export const module = { name: "stock", requires: ["base", "catalog"], version: "0.1.0-alpha.1", minKernel: "0.13.0-beta.1" };
 /** `stock/loans` holds who has what, which not every reader of the stock sees. */
 export const rooms: string[] = ["stock", "stock/loans"];
 
@@ -84,6 +84,7 @@ export const operations: OperationDef[] = [
   { name: "bookCount", impersonates: ["system"] },
   { name: "guardWrites", impersonates: ["system"], hookOnly: true },
   { name: "guardPerson", impersonates: ["system"], hookOnly: true },
+  { name: "releasePerson", impersonates: ["system"], hookOnly: true },
 ];
 /**
  * Only the module's account writes these types and links their own ends, whoever starts the order.
@@ -174,4 +175,6 @@ export const hooks: HookDef[] = [
   { type: "stock:CountLine", on: "unlink", end: "thing", phase: "before", op: "guardWrites" },
   /** Whoever still has something of ours is not deleted. */
   { type: "base:Person", on: "delete", phase: "before", op: "guardPerson" },
+  /** Their closed loans let go of them, or the kernel would refuse. */
+  { type: "base:Person", on: "delete", phase: "after", op: "releasePerson" },
 ];

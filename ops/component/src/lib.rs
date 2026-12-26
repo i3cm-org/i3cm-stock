@@ -43,6 +43,9 @@ impl Host for Kernel<'_> {
     fn rooms(&self) -> Result<Value, String> {
         parse(self.0.rooms())
     }
+    fn blockers(&self, id: &str) -> Result<Value, String> {
+        parse(self.0.blockers(&[id.to_string()]))
+    }
     fn today(&self) -> Result<String, String> {
         Ok(parse(self.0.tenant_time("{}"))?["today"]
             .as_str()
@@ -75,6 +78,9 @@ impl Host for System {
     }
     fn rooms(&self) -> Result<Value, String> {
         Kernel(&self.0).rooms()
+    }
+    fn blockers(&self, id: &str) -> Result<Value, String> {
+        Kernel(&self.0).blockers(id)
     }
     fn today(&self) -> Result<String, String> {
         Kernel(&self.0).today()

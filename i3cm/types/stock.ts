@@ -1,13 +1,14 @@
-import { ns, partOf, requires, requiresAll, autoFreeze, indexed, searchable, unique, defaultView, iconWeight, Ref, Enum, LocalDate, Money, Decimal, Int } from "@i3cm/lib";
+import { ns, partOf, requires, requiresAll, autoFreeze, noClone, notClonable, indexed, searchable, unique, defaultView, iconWeight, Ref, Enum, LocalDate, Money, Decimal, Int } from "@i3cm/lib";
 import { ModuleConfig, Person } from "@i3cm/base";
 import { Article, Part } from "@i3cm/catalog";
 
 /**
  * How an article is kept in stock. An article without it is not kept at all. `quantity` and
  * `value` are the totals over all locations and open loans; the average cost is their quotient and
- * is not stored, so no rounding error grows. Written only by the module's operations.
+ * is not stored, so no rounding error grows. Written only by the module's operations. A clone of an
+ * article starts without stock.
  */
-@ns("stock") @requiresAll(Article, Part) @defaultView({ icon: "item.svg", views: ["stock:items"] }) @iconWeight(20)
+@ns("stock") @requiresAll(Article, Part) @noClone @defaultView({ icon: "item.svg", views: ["stock:items"] }) @iconWeight(20)
 export class Item {
   /** `quantity`: counted only, purchases are expensed. `value`: counted and valued. */
   @indexed tracking!: Enum<"quantity" | "value">;
@@ -32,7 +33,7 @@ export class Location {
 }
 
 /** How much of an article lies at a location; one per pair. Never negative. */
-@ns("stock") @defaultView({ icon: "level.svg", views: ["stock:shortages"] }) @iconWeight(30)
+@ns("stock") @notClonable @defaultView({ icon: "level.svg", views: ["stock:shortages"] }) @iconWeight(30)
 export class Level {
   /** Item and location id; keeps the pair unique. */
   @unique @indexed pair!: string;
@@ -47,7 +48,7 @@ export class Level {
 }
 
 /** One movement of stock. Frozen when created; a mistake is corrected with a further movement. */
-@ns("stock") @autoFreeze @defaultView({ icon: "movement.svg", views: ["stock:movements"] }) @iconWeight(20)
+@ns("stock") @autoFreeze @notClonable @defaultView({ icon: "movement.svg", views: ["stock:movements"] }) @iconWeight(20)
 export class Movement {
   @indexed kind!: Enum<"receipt" | "issue" | "transfer" | "return" | "lend" | "back" | "found" | "lost" | "cost">;
   @indexed day!: LocalDate;
@@ -74,9 +75,10 @@ export class Movement {
 /**
  * The inventory: where a single thing is. It needs no other type: it stands alone, as a piece of an
  * article or as a thing with a name of its own, or it is attached to an object of another module, such
- * as a vehicle. A thing with a history is retired, not deleted.
+ * as a vehicle. A thing with a history is retired, not deleted. A clone of the vehicle is not in the
+ * inventory until someone adds it.
  */
-@ns("stock") @defaultView({ icon: "thing.svg", views: ["stock:things"] }) @iconWeight(5)
+@ns("stock") @noClone @defaultView({ icon: "thing.svg", views: ["stock:things"] }) @iconWeight(5)
 export class Thing {
   /** Missing until someone puts a label on it. */
   @unique @indexed @searchable identifier?: string;
@@ -94,11 +96,11 @@ export class Thing {
 }
 
 /** May be lent: at an article, which holds for its variants as well, or at a thing without one. */
-@ns("stock") @requires(Article, Thing) @defaultView({ icon: "lendable.svg", views: ["stock:lendables"] }) @iconWeight(3)
+@ns("stock") @requires(Article, Thing) @noClone @defaultView({ icon: "lendable.svg", views: ["stock:lendables"] }) @iconWeight(3)
 export class Lendable {}
 
 /** Was lent before, so it is no longer new. It is sold only after someone released it. */
-@ns("stock") @requires(Thing) @defaultView({ icon: "used.svg", views: ["stock:used"] }) @iconWeight(3)
+@ns("stock") @requires(Thing) @noClone @defaultView({ icon: "used.svg", views: ["stock:used"] }) @iconWeight(3)
 export class Used {
   /** The day it was first lent. */
   @indexed since!: LocalDate;
@@ -111,7 +113,7 @@ export class Used {
 }
 
 /** Something handed out to a person: one thing, or a quantity that is to come back. */
-@ns("stock") @defaultView({ icon: "loan.svg", views: ["stock:loans"] }) @iconWeight(40)
+@ns("stock") @notClonable @defaultView({ icon: "loan.svg", views: ["stock:loans"] }) @iconWeight(40)
 export class Loan {
   quantity!: Decimal<18, 3>;
   returned!: Decimal<18, 3>;
@@ -120,7 +122,7 @@ export class Loan {
   @indexed dueOn?: LocalDate;
   /** Set once nothing is outstanding. */
   @indexed closedOn?: LocalDate;
-  /** Optional, so that a closed loan can outlive the person. */
+  /** Optional: when the person is deleted, their closed loans stay without a name. */
   person?: Ref<Person, "stockLoans">;
   item?: Ref<Item, "loans">;
   thing?: Ref<Thing, "loans">;
@@ -129,7 +131,7 @@ export class Loan {
 }
 
 /** Goods sold that are still to be handed out, for an object such as an invoice. */
-@ns("stock") @defaultView({ icon: "hand-over.svg", views: ["stock:handOvers"] }) @iconWeight(40)
+@ns("stock") @notClonable @defaultView({ icon: "hand-over.svg", views: ["stock:handOvers"] }) @iconWeight(40)
 export class HandOver {
   @indexed day!: LocalDate;
   /** Id of what it is for. */
@@ -140,7 +142,7 @@ export class HandOver {
 }
 
 /** One article to be handed out, sets already taken apart. */
-@ns("stock") @defaultView({ icon: "hand-over.svg" }) @iconWeight(10)
+@ns("stock") @notClonable @defaultView({ icon: "hand-over.svg" }) @iconWeight(10)
 export class HandOverLine {
   @partOf handOver!: Ref<HandOver, "lines">;
   item!: Ref<Item, "handOverLines">;
@@ -149,7 +151,7 @@ export class HandOverLine {
 }
 
 /** A stocktaking at one location. Frozen when booked. */
-@ns("stock") @defaultView({ icon: "count.svg", views: ["stock:counts"] }) @iconWeight(30)
+@ns("stock") @notClonable @defaultView({ icon: "count.svg", views: ["stock:counts"] }) @iconWeight(30)
 export class Count {
   @indexed day!: LocalDate;
   @indexed state!: Enum<"open" | "booked">;
@@ -160,7 +162,7 @@ export class Count {
  * One counted article, or one thing that is there or not. The difference is taken against the stock
  * at the moment of counting.
  */
-@ns("stock") @defaultView({ icon: "count.svg" }) @iconWeight(10)
+@ns("stock") @notClonable @defaultView({ icon: "count.svg" }) @iconWeight(10)
 export class CountLine {
   @partOf count!: Ref<Count, "lines">;
   item?: Ref<Item, "countLines">;

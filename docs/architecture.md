@@ -41,7 +41,11 @@ Quantities are integers in thousandths and amounts integers in cents while the m
 - Whoever owns the object cannot delete it while it is in the inventory: the hook on deleting
   `stock:Thing` refuses, whatever rights the caller has. The same hook keeps it from being frozen. One
   limit: an object that is a part of a whole goes when its whole is deleted, because the kernel runs no
-  hooks for the parts. A loan of such a thing then stays open until someone takes it back or writes it off.
+  hooks for the parts. Only a loan or a line of an open count that points at the thing stops that.
+- A clone of an article or of an object of another module comes without stock and without an entry in
+  the inventory. Levels, movements, loans, hand-overs and counts are not cloned.
+- A person who still has something is not deleted. When a person goes, their closed loans stay without a
+  name.
 - `stock:Used` is attached the first time a thing is lent. It keeps the thing from being handed out as
   sold until someone releases it; lending it again ends the release.
 
@@ -61,6 +65,6 @@ its account needs no rights on their objects.
 
 `cargo test` in `ops/` runs the logic against a small in-memory kernel. After each test the levels and
 open loans of every article must add up to its total, and the values of its movements to its value.
-The module has also run on kernel 0.13.0-alpha.4 with a database, in a scenario with accounts of
+The module has also run on kernel 0.13.0-beta.1 with a database, in a scenario with accounts of
 different profiles and two people taking the last pieces at the same time. That run is not part of the
 automatic checks yet.
