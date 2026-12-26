@@ -1278,11 +1278,21 @@ fn a_person_with_something_of_ours_is_not_deleted() {
         .unwrap();
     hook("before", "guardPerson").unwrap();
     assert_eq!(k.at("yilmaz", "stockLoans").len(), 121);
+    // something lent after the first look, before the person was gone
+    let p =
+        json!({ "article": "paper", "location": "office", "person": "yilmaz", "quantity": "1" });
+    let late = k.run("lend", p).unwrap()["loan"].clone();
+    let person = k.objects.borrow_mut().remove("yilmaz").unwrap();
+    let e = hook("after", "releasePerson").unwrap_err();
+    assert!(e.contains("stock.person_has_loans"));
+    k.objects.borrow_mut().insert("yilmaz".into(), person);
+    k.run("takeBack", json!({ "loan": late, "location": "office" }))
+        .unwrap();
     k.objects.borrow_mut().remove("yilmaz");
     hook("after", "releasePerson").unwrap();
     // the closed loans stay, without the person
     assert!(k.at("yilmaz", "stockLoans").is_empty());
-    assert_eq!(k.all(LOAN).len(), 121);
+    assert_eq!(k.all(LOAN).len(), 122);
 }
 
 /// A new thing with a name of its own, at the shed.

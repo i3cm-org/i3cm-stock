@@ -251,40 +251,54 @@ pub fn guard_person(host: &dyn Host, p: &Value) -> Result<Value, String> {
         return Ok(json!({}));
     };
     for loan in crate::all_ends(sys, person, "stockLoans")? {
-        if read(sys, &loan)?.outstanding > 0 {
-            return Err(error(
-                "stock.person_has_loans",
-                409,
-                "something of the stock is still lent to this person",
-                "Take it back or write it off first.",
-                json!({ "person": person }),
-            ));
-        }
+        check_closed(sys, &loan, person)?;
     }
     Ok(json!({}))
 }
 
-/// Hook `after` on deleting a person: their loans, all closed, let go of them, because the kernel
-/// deletes nothing a live object still points at. The ends of a deleted object cannot be read.
+fn check_closed(sys: &dyn Host, loan: &str, person: &str) -> Result<(), String> {
+    if read(sys, loan)?.outstanding == 0 {
+        return Ok(());
+    }
+    Err(error(
+        "stock.person_has_loans",
+        409,
+        "something of the stock is still lent to this person",
+        "Take it back or write it off first.",
+        json!({ "person": person }),
+    ))
+}
+
+/// Hook `after` on deleting a person: their closed loans let go of them, because the kernel deletes
+/// nothing a live object still points at. The ends of a deleted object cannot be read. Each loan is
+/// looked at again: one may have been made since `guard_person` looked.
 pub fn release_person(host: &dyn Host, p: &Value) -> Result<Value, String> {
     let sys = host.system()?;
+    let sys = sys.as_ref();
     let Some(person) = text(p, "id") else {
         return Ok(json!({}));
     };
+    let mut done: Vec<String> = vec![];
     loop {
         let found = sys.blockers(person)?;
-        let ops: Vec<Value> = found["blockers"]
+        // one of an open transaction is not ours to end; the kernel refuses and names it
+        let loans: Vec<String> = found["blockers"]
             .as_array()
             .into_iter()
             .flatten()
-            .filter(|b| b["type"] == crate::LOAN && b["object"].is_string())
-            .map(
-                |b| json!({ "op": "unlink", "id": b["object"], "end": "person", "target": person }),
-            )
+            .filter(|b| b["type"] == crate::LOAN && b["transaction"].is_null())
+            .filter_map(|b| b["object"].as_str().map(String::from))
+            .filter(|l| !done.contains(l))
             .collect();
-        if ops.is_empty() {
+        if loans.is_empty() {
             return Ok(json!({}));
         }
+        let mut ops = vec![];
+        for loan in &loans {
+            check_closed(sys, loan, person)?;
+            ops.push(json!({ "op": "unlink", "id": loan, "end": "person", "target": person }));
+        }
         sys.order(&json!(ops))?;
+        done.extend(loans);
     }
 }

@@ -43,7 +43,9 @@ Quantities are integers in thousandths and amounts integers in cents while the m
   limit: an object that is a part of a whole goes when its whole is deleted, because the kernel runs no
   hooks for the parts. Only a loan or a line of an open count that points at the thing stops that.
 - A clone of an article or of an object of another module comes without stock and without an entry in
-  the inventory. Levels, movements, loans, hand-overs and counts are not cloned.
+  the inventory. Levels, movements, loans, hand-overs and counts are not cloned, and
+  neither is a piece of an article or a thing with a name of its own: new ones come in with `receive` and
+  `addThing`.
 - A person who still has something is not deleted. When a person goes, their closed loans stay without a
   name.
 - `stock:Used` is attached the first time a thing is lent. It keeps the thing from being handed out as
